@@ -4,6 +4,8 @@ Hardware and system fixes used on FreeBSD 15.1-RELEASE with KDE Plasma 6.8.4.
 The desktop theme is in [slab-kde](https://github.com/execstart/slab-kde), branch `freebsd`.
 Patches are tied to the versions named; check them before using on others.
 
+**Start with [GUIDE.md](GUIDE.md)**, which goes through everything in order.
+
 | Folder | Fixes |
 |---|---|
 | `audio/headphone-switch` | Sound stays on speakers with headphones in |
