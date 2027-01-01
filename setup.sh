@@ -10,7 +10,7 @@ set -eu
 R=$(cd "$(dirname "$0")" && pwd)
 W=${SETUP_SRC:-$HOME/Projects}   # where other repositories are cloned and built
 DRY=
-ITEMS="packages system dotfiles theme gestures gesture-reload microphone headphone-jack
+ITEMS="packages system boot dotfiles theme gestures gesture-reload microphone headphone-jack
 tablet-mode keyboard webcam wifi-suspend screen-off hdmi face-unlock
 krdc clipboard nfs system-monitor root-helper-lang linux-gpu"
 
@@ -73,6 +73,15 @@ undo_system() {
 	echo "so enable lines added by fixes installed later are lost too."
 	for f in $SYSFILES /boot/loader.conf /etc/rc.conf; do restore "$f" doas; done
 }
+
+# ---- loader tuning and boot logo
+BOOTFILES="/boot/loader.conf.d/tuning.conf /boot/lua/gfx-beastie-right.lua /boot/images/beastie-right.png"
+check_boot() { for f in $BOOTFILES; do cmp -s "$R/dotfiles/system$f" "$f" || { echo "differs: $f"; return 1; }; done; }
+install_boot() {
+	for f in $BOOTFILES; do keep "$f"; run doas mkdir -p "${f%/*}"; run doas install -m 644 "$R/dotfiles/system$f" "$f"; done
+	echo "Takes effect at the next boot."
+}
+undo_boot() { for f in $BOOTFILES; do restore "$f" doas; done; }
 
 # ---- your settings
 check_dotfiles() {

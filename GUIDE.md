@@ -36,6 +36,15 @@ Then set your hostname and Wi-Fi yourself (see
 `dotfiles/system/etc/rc.conf.sample`) and reboot.
 Check: `./setup.sh check packages system`.
 
+### Boot loader tuning and logo (optional)
+
+    ./setup.sh install boot
+
+Installs `/boot/loader.conf.d/tuning.conf` (short boot delay, quiet boot, graphics
+and Wi-Fi power settings, YubiKey keyboard quirks) and the logo shown in the
+boot menu. These are tuned for this laptop, so read the file first. If a boot
+goes wrong, pick your old boot environment; `/boot` is part of it.
+
 ## 2. Drivers
 
 | Problem | Command | Check | Notes |
