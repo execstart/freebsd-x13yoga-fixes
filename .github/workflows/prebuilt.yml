@@ -62,7 +62,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # the versions the files were built for, for the release title and notes
+          tar -xzOf out/*.tar.gz ./MANIFEST >MANIFEST
+          get() { sed -n "s/^$1=//p" MANIFEST; }
+          title="Prebuilt for FreeBSD $(get release), kernel $(get kernel), $(get arch)"
+          {
+            echo "Built by GitHub Actions. setup.sh downloads these when the kernel version matches."
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| FreeBSD | $(get release) |"
+            echo "| Kernel version (uname -K) | $(get kernel) |"
+            echo "| Architecture | $(get arch) |"
+            echo "| Built from | $(get commit) |"
+            echo "| Microphone driver | $(get microphone_commit) |"
+            echo
+            echo "Files: snd_hda_dsp.ko, yogatablet.ko, cuse_slab.ko, wvkbd-deskintl."
+          } >notes.md
+          # the tag stays "prebuilt" because setup.sh downloads from it
           gh release view prebuilt >/dev/null 2>&1 ||
-            gh release create prebuilt --target "$GITHUB_SHA" --title "Prebuilt files" \
-              --notes "Built by GitHub Actions. setup.sh downloads these when the kernel version matches."
+            gh release create prebuilt --target "$GITHUB_SHA" --title "$title" --notes-file notes.md
           gh release upload prebuilt out/* --clobber
+          gh release edit prebuilt --title "$title" --notes-file notes.md
