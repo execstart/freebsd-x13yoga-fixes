@@ -1,0 +1,12 @@
+*.o
+*.ko
+*.so
+*.so.*
+*.log
+build/
+security/face-unlock/src/
+input/tablet-mode/*.h
+input/tablet-mode/machine
+input/tablet-mode/x86
+input/tablet-mode/i386
+input/tablet-mode/export_syms

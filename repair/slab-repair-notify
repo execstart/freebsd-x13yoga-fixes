@@ -1,0 +1,11 @@
+#!/bin/sh
+# Shows what slab-repair did (it runs as root and cannot reach the desktop).
+report=/var/db/slab-repair/report
+seen="${XDG_STATE_HOME:-$HOME/.local/state}/slab-repair.seen"
+mkdir -p "${seen%/*}"
+while :; do
+	if [ -f "$report" ] && { [ ! -f "$seen" ] || [ "$report" -nt "$seen" ]; }; then
+		notify-send --app-name="Self-repair" --icon=tools-wizard --expire-time=0 "Customizations after upgrade" "$(head -15 "$report")" && touch "$seen"
+	fi
+	sleep 30
+done

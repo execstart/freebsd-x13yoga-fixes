@@ -1,0 +1,27 @@
+#!/bin/sh
+#
+# /usr/local/etc/rc.d/iwlwifi_fix
+#
+# PROVIDE: iwlwifi_fix
+# KEYWORD: suspend resume
+
+. /etc/rc.subr
+
+name="iwlwifi_fix"
+extra_commands="suspend resume"
+suspend_cmd="iwlwifi_fix_suspend"
+resume_cmd="iwlwifi_fix_resume"
+
+iwlwifi_fix_suspend(){
+  /usr/sbin/service netif stop wlan0
+  /bin/sleep 2                         # let any scan finish
+  /usr/sbin/devctl detach iwlwifi0     # keep the driver out of suspend
+}
+
+iwlwifi_fix_resume(){
+  /usr/sbin/devctl attach pci0:0:20:3  # start the driver fresh
+  /usr/sbin/service netif start wlan0
+}
+
+load_rc_config "$name"
+run_rc_command "$1"

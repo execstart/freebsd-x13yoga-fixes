@@ -1,0 +1,35 @@
+--- ../../CMakeLists.txt.orig	2026-12-29 14:09:16.481456000 +0700
++++ CMakeLists.txt	2026-12-29 14:09:16.491731000 +0700
+@@ -174,7 +174,14 @@
+                            PURPOSE "Needed to build the man KIO worker"
+                            )
+ 
+-    find_package(TIRPC)
++    if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
++        # Sun RPC and XDR are part of libc here; there is no libtirpc to find.
++        set(TIRPC_FOUND TRUE)
++        set(TIRPC_INCLUDE_DIRS "")
++        set(TIRPC_LIBRARIES "")
++    else()
++        find_package(TIRPC)
++    endif()
+     set_package_properties(TIRPC PROPERTIES TYPE OPTIONAL
+                            PURPOSE "Needed to build the NFS KIO worker"
+                            )
+--- ../../nfs-CMakeLists.txt.orig	2026-12-29 14:09:29.696525000 +0700
++++ nfs/CMakeLists.txt	2026-12-29 14:09:29.697724000 +0700
+@@ -5,10 +5,10 @@
+ 
+ set(CMAKE_REQUIRED_LIBRARIES ${CMAKE_REQUIRED_LIBRARIES} ${TIRPC_LIBRARIES})
+ set(CMAKE_REQUIRED_INCLUDES ${CMAKE_REQUIRED_INCLUDES} ${TIRPC_INCLUDE_DIRS})
+-check_cxx_symbol_exists(xdr_u_int64_t "rpc/xdr.h" HAVE_XDR_U_INT64_T)
+-check_cxx_symbol_exists(xdr_uint64_t "rpc/xdr.h" HAVE_XDR_UINT64_T)
+-check_cxx_symbol_exists(xdr_u_hyper "rpc/xdr.h" HAVE_XDR_U_HYPER)
+-check_cxx_symbol_exists(xdr_u_longlong_t "rpc/xdr.h" HAVE_XDR_U_LONGLONG_T)
++check_cxx_symbol_exists(xdr_u_int64_t "rpc/types.h;rpc/xdr.h" HAVE_XDR_U_INT64_T)
++check_cxx_symbol_exists(xdr_uint64_t "rpc/types.h;rpc/xdr.h" HAVE_XDR_UINT64_T)
++check_cxx_symbol_exists(xdr_u_hyper "rpc/types.h;rpc/xdr.h" HAVE_XDR_U_HYPER)
++check_cxx_symbol_exists(xdr_u_longlong_t "rpc/types.h;rpc/xdr.h" HAVE_XDR_U_LONGLONG_T)
+ 
+ if (NOT HAVE_XDR_U_INT64_T AND NOT HAVE_XDR_UINT64_T AND NOT HAVE_XDR_U_HYPER AND NOT HAVE_XDR_U_LONGLONG_T)
+     message(FATAL_ERROR "Could not find 64-bit XDR datatype functions!")

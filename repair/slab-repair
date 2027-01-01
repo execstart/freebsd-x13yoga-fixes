@@ -1,0 +1,411 @@
+#!/usr/local/bin/python3 -I
+"""Put these fixes back after FreeBSD / KDE upgrades replace or break them.
+
+  slab-repair            repair everything that needs it (quick fixes, then builds)
+  slab-repair quick      text fixes only (seconds; run at boot before the login screen)
+  slab-repair build      compiled fixes only
+  slab-repair status     show what is in place, change nothing
+  slab-repair test-build [ITEM...]   build without installing anything
+  slab-repair seed       record the fixes installed right now as good
+  --retry                also retry builds that failed for this same version
+Patches and sources are root-owned copies in /usr/local/share/slab-repair.
+Only the fixes listed in /usr/local/etc/slab-repair.conf are applied.
+"""
+import fcntl, glob, hashlib, json, os, pwd, re, shlex, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+# services start with a bare PATH that lacks /usr/local (cmake, gmake, pkg)
+os.environ["PATH"] = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/local/lib/qt6/bin"
+SHARE = Path("/usr/local/share/slab-repair")
+DB = Path("/var/db/slab-repair")
+CONF = json.loads(Path("/usr/local/etc/slab-repair.conf").read_text())  # written by install.sh
+USER = CONF["user"]
+HOME = Path(pwd.getpwnam(USER).pw_dir)
+KDE = "https://download.kde.org/stable"
+PLUGINS = Path("/usr/local/lib/qt6/plugins")
+
+
+def sh(*cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def version(pkg):
+    return sh("pkg", "query", "%v", pkg).stdout.strip()
+
+
+def upstream(pkg):
+    return re.split("[_,]", version(pkg))[0]
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if Path(path).exists() else None
+
+
+def root_helper_lang():
+    names = """kinfocenter.dmidecode ksysguard.processlisthelper kded.smart fontinst
+        powerdevil.backlighthelper powerdevil.chargethresholdhelper powerdevil.discretegpuhelper
+        ktexteditor6.katetextbuffer kcontrol.kcmkwallet5""".split()
+    changed = 0
+    for n in names:
+        p = Path(f"/usr/local/share/dbus-1/system-services/org.kde.{n}.service")
+        if not p.exists():
+            continue
+        text = p.read_text()
+        new = re.sub(r"^Exec=(?=/usr/local/lib/libexec/kf6/kauth/)", "Exec=/usr/bin/env LANG=en_US.UTF-8 ", text, flags=re.M)
+        if new != text:
+            changed += 1
+            if not DRY:
+                p.write_text(new)
+    return "repaired" if changed else "ok"
+
+
+def webcam_sleep():
+    """Camera restart around suspend, and face unlock waiting for the cameras."""
+    d, result = SHARE / "webcam", "ok"
+    for name, target, mode in (("slab-webcam", "/usr/local/libexec/slab-webcam", 0o555),
+                               ("slab-camera-wait", "/usr/local/libexec/slab-camera-wait", 0o555),
+                               ("webcam-ir.conf", "/usr/local/etc/devd/webcam-ir.conf", 0o644)):
+        want, t = (d / name).read_bytes(), Path(target)
+        if t.exists() and t.read_bytes() == want:
+            continue
+        result = "repaired"
+        if not DRY:
+            t.unlink(missing_ok=True)
+            t.write_bytes(want)
+            t.chmod(mode)
+            if target.endswith(".conf"):
+                subprocess.run(["service", "devd", "restart"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    pam = Path("/usr/local/etc/pam.d/kde-face")
+    line = "auth\toptional\tpam_exec.so /usr/local/libexec/slab-camera-wait\n"
+    if pam.exists() and "slab-camera-wait" not in pam.read_text():
+        result = "repaired"
+        if not DRY:
+            pam.write_text(line + pam.read_text())
+    return result
+
+
+def screen_off_sleep():
+    """Display off while suspend is being prepared."""
+    want, t = (SHARE / "screen/slab_screen.rc").read_bytes(), Path("/usr/local/etc/rc.d/slab_screen")
+    if t.exists() and t.read_bytes() == want:
+        return "ok"
+    if not DRY:
+        t.unlink(missing_ok=True)
+        t.write_bytes(want)
+        t.chmod(0o555)
+    return "repaired"
+
+
+def hdmi_hotplug():
+    """libudev-devd must label DRM cards drm_minor, or KWin ignores monitor plugs."""
+    lib = Path("/usr/local/lib/libudev.so.0.0.0")
+    if not lib.exists():
+        return "file is gone"
+    if b"drm_minor" in lib.read_bytes():
+        return "ok"
+    if upstream("libudev-devd") != "0.7.0":
+        return "new libudev-devd without drm_minor; needs a rebuild"
+    if not DRY:
+        shutil.copy2(lib, str(lib) + ".before-drm-minor")
+        new = Path(str(lib) + ".new")  # rename, so running programs keep the old file
+        shutil.copyfile(SHARE / "udev/libudev.so.0.0.0", new)
+        new.chmod(0o755)
+        new.replace(lib)
+    return "repaired"
+
+
+def wifi_suspend():
+    """Detach the Wi-Fi driver around suspend."""
+    want, t = (SHARE / "wifi/iwlwifi_fix").read_bytes(), Path("/usr/local/etc/rc.d/iwlwifi_fix")
+    if t.exists() and t.read_bytes() == want:
+        return "ok"
+    if not DRY:
+        t.unlink(missing_ok=True)
+        t.write_bytes(want)
+        t.chmod(0o555)
+    return "repaired"
+
+
+QUICK = {"wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
+         "webcam-sleep": webcam_sleep, "root-helper-lang": root_helper_lang}
+QUICK = {k: v for k, v in QUICK.items() if k in CONF["fixes"]}
+
+
+# ------------------------------------------------------------ compiled fixes
+# kind "pkg": we overwrite a package's file; good while its checksum is the one
+# we installed. kind "addon": our own file; rebuilt when its dependencies change.
+def kde(area, name, pkg):
+    v = upstream(pkg)
+    sub = {"frameworks": f"frameworks/{v.rsplit('.', 1)[0]}", "gear": f"release-service/{v}/src",
+           "plasma": f"plasma/{v}"}[area]
+    return f"{KDE}/{sub}/{name}-{v}.tar.xz", f"{name}-{v}"
+
+
+ITEMS = {
+    "krdc": dict(kind="pkg", deps=["krdc"], src=("gear", "krdc", "krdc"), patches=["krdc.patch"], level=1,
+                 targets=["krdc"], out={"bin/krdc": "/usr/local/bin/krdc"}),
+    "kguiaddons": dict(kind="pkg", deps=["kf6-kguiaddons"], src=("frameworks", "kguiaddons", "kf6-kguiaddons"),
+                       patches=["kguiaddons.patch"], level=1, targets=["KF6GuiAddons"],
+                       flags=["-DBUILD_PYTHON_BINDINGS=OFF"],
+                       out={"bin/libKF6GuiAddons.so.{v}": "/usr/local/lib/libKF6GuiAddons.so.{v}"}),
+    "ksystemstats": dict(kind="pkg", deps=["plasma6-ksystemstats"], src=("plasma", "ksystemstats", "plasma6-ksystemstats"),
+                         patches=["zfs-disks.diff", "memory-used.diff", "battery-cycles.diff"], level=1,
+                         targets=[f"ksystemstats_plugin_{n}" for n in ("disk", "memory", "power")],
+                         out={f"bin/ksystemstats_plugin_{n}.so": str(PLUGINS / f"ksystemstats/ksystemstats_plugin_{n}.so")
+                              for n in ("disk", "memory", "power")}),
+    "kio-nfs": dict(kind="addon", deps=["kio-extras", "kf6-kio", "qt6-base"], src=("gear", "kio-extras", "kio-extras"),
+                    patches=["kio-nfs.patch"], level=0, targets=["kio_nfs"],
+                    flags=["-DCMAKE_DISABLE_FIND_PACKAGE_Qt6WebEngineWidget=ON"],
+                    out={"bin/nfs.so": str(PLUGINS / "kf6/kio/nfs.so")}),
+    "keyboard": dict(kind="addon", deps=["wayland", "pango", "libxkbcommon", "cairo"], local="wvkbd-kde", home=True,
+                     out={"wvkbd-deskintl": str(HOME / ".local/bin/wvkbd-kde"),
+                          "./wvkbd-deskintl": str(HOME / ".local/bin/wvkbd-handle")}),
+    # face unlock for the lock screen; a library upgrade can stop it loading
+    "face-unlock": dict(kind="addon", deps=["opencv", "onnxruntime", "tpm2-tss", "gstreamer1"], kernel=True,
+                        local="gaze", restart="gazed",
+                        out={"target/release/gazed": "/usr/local/libexec/gazed",
+                             "target/release/gaze": "/usr/local/bin/gaze",
+                             "target/release/libpam_gaze.so": "/usr/local/lib/security/pam_gaze.so"}),
+    # cuse.ko leaks a reference and wedges webcamd, which then blocks suspend
+    "camera-fix": dict(kind="addon", deps=[], kernel=True, local="cuse",
+                       out={"cuse_slab.ko": "/boot/modules/cuse_slab.ko"}),
+    "tablet-mode": dict(kind="addon", deps=[], kernel=True, local="yogatablet",
+                        out={"yogatablet.ko": "/boot/modules/yogatablet.ko"}),
+}
+ITEMS = {k: v for k, v in ITEMS.items() if k in CONF["fixes"]}
+
+
+def sig(item):
+    parts = [f"{p}={version(p)}" for p in item["deps"]]
+    if item.get("kernel"):
+        parts.append(sh("uname", "-K").stdout.strip() + " " + sh("freebsd-version", "-k").stdout.strip())
+    return " ".join(parts)
+
+
+def targets_of(item):
+    v = upstream(item["deps"][0]) if item["deps"] else ""
+    return {k.format(v=v): t.format(v=v) for k, t in item["out"].items()}
+
+
+def state():
+    try:
+        return json.loads((DB / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save(name, value):
+    s = state()
+    s[name] = value
+    (DB / "state.json").write_text(json.dumps(s, indent=1))
+
+
+def retire_camera_fix():
+    """Once the base system's cuse.c has the fix, stop overriding its module."""
+    src = Path("/usr/src/sys/fs/cuse/cuse.c")
+    if not (src.exists() and "does not become unkillable" in src.read_text()):
+        return False
+    if not DRY:
+        sh("sysrc", "-f", "/boot/loader.conf", "-x", "cuse_slab_load")
+        Path("/boot/modules/cuse_slab.ko").unlink(missing_ok=True)
+    return True
+
+
+def needs(name):
+    if name == "camera-fix" and retire_camera_fix():
+        return None
+    item, old = ITEMS[name], state().get(name, {})
+    if not all(version(p) for p in item["deps"]):
+        return None  # package not installed: nothing to fix
+    files = targets_of(item).values()
+    if item["kind"] == "pkg":
+        return old.get("sha") != {f: sha(f) for f in files}
+    return old.get("sig") != sig(item) or not all(Path(f).exists() for f in files)
+
+
+def record(name):
+    item = ITEMS[name]
+    save(name, {"sig": sig(item), "sha": {f: sha(f) for f in targets_of(item).values()}})
+
+
+def fetch(url, dest):
+    for attempt in range(10):
+        a = sh("fetch", "-q", "-o", str(dest), url)
+        b = sh("fetch", "-q", "-o", "-", url + ".sha256")
+        if a.returncode == 0 and b.returncode == 0:
+            want = b.stdout.split()[0]
+            if sha(dest) != want:
+                raise RuntimeError("checksum mismatch for " + url)
+            return
+        time.sleep(30)  # the network may not be up yet
+    raise RuntimeError("could not download " + url)
+
+
+def as_nobody(work, command, log):
+    full = f"cd {shlex.quote(str(work))} && env HOME={shlex.quote(str(work))} nice -n 10 {command}"
+    with open(log, "a") as out:
+        out.write(f"\n$ {command}\n")
+        out.flush()
+        if subprocess.run(["su", "-m", "nobody", "-c", full], stdout=out, stderr=subprocess.STDOUT,
+                          stdin=subprocess.DEVNULL).returncode:
+            raise RuntimeError(f"build failed, see {log}")
+
+
+def build(name, install=True):
+    item = ITEMS[name]
+    log = DB / f"{name}.log"
+    log.write_text(f"{name}: {sig(item)}\n")
+    work = Path(tempfile.mkdtemp(prefix=f"slab-repair-{name}-", dir="/var/tmp"))
+    nobody = pwd.getpwnam("nobody")
+    try:
+        if item.get("local") == "cuse":
+            src = work / "src"
+            shutil.copytree(SHARE / "src" / "cuse", src)
+            shutil.copy("/usr/src/sys/fs/cuse/cuse.c", src)
+            item = {**item, "patches": ["cuse.patch"], "level": 4}
+        elif "src" in item:
+            url, folder = kde(*item["src"])
+            fetch(url, work / "src.tar.xz")
+            sh("tar", "-C", str(work), "-xf", str(work / "src.tar.xz"), check=True)
+            src = work / folder
+        else:
+            src = work / "src"
+            shutil.copytree(SHARE / "src" / item["local"], src)
+        for p in [work, *work.rglob("*")]:
+            os.lchown(p, nobody.pw_uid, nobody.pw_gid)
+        for patch in item.get("patches", []):
+            as_nobody(src, f"patch -f -s -p{item['level']} -i {SHARE / 'patches' / patch}", log)
+        jobs = max(1, (os.cpu_count() or 2) - 2)
+        if item.get("local") == "wvkbd-kde":
+            out = src / "src"
+            as_nobody(out, "gmake LAYOUT=deskintl PKGS='wayland-client xkbcommon pangocairo epoll-shim' wvkbd-deskintl", log)
+        elif item.get("local") == "gaze":
+            out = src
+            clang = sorted(glob.glob("/usr/local/llvm*/lib/libclang.so"))
+            if not clang:
+                raise RuntimeError("no libclang; install an llvm package")
+            cargo = f"env CARGO_HOME={work}/cargo LIBCLANG_PATH={Path(clang[-1]).parent} cargo"
+            for attempt in range(10):  # the network may not be up yet
+                try:
+                    as_nobody(src, f"{cargo} fetch --locked", log)
+                    break
+                except RuntimeError:
+                    if attempt == 9:
+                        raise
+                    time.sleep(30)
+            as_nobody(src, f"{cargo} build --release --locked -j{jobs} -p gazed -p gaze-cli -p pam-gaze", log)
+        elif item.get("local") in ("yogatablet", "cuse"):
+            out = src
+            as_nobody(src, "env MAKEOBJDIR=. make", log)
+        else:
+            out = work / "build"
+            flags = " ".join(["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr/local",
+                              "-DBUILD_TESTING=OFF", *item.get("flags", [])])
+            as_nobody(work, f"cmake -S {src} -B {out} {flags}", log)
+            wanted = " ".join(f"--target {t}" for t in item.get("targets", []))
+            as_nobody(work, f"cmake --build {out} -j{jobs} {wanted}", log)
+        outputs = targets_of(item)
+        missing = [k for k in outputs if not (out / k).exists()]
+        if missing:
+            raise RuntimeError(f"build made no {missing[0]}, see {log}")
+        if not install:
+            return
+        os.chmod(work, 0o755)
+        for built, target in outputs.items():
+            built, target = out / built, Path(target)
+            if item["kind"] == "pkg" and target.exists():
+                keep = DB / "package-files"
+                keep.mkdir(exist_ok=True)
+                shutil.copy2(target, keep / target.name)
+            mode = "755" if target.suffix != ".ko" else "555"
+            strip = [] if target.suffix == ".ko" else ["-s"]
+            cmd = ["install", *strip, "-S", "-m", mode, str(built), str(target)]
+            if item.get("home"):  # never write into the home folder as root
+                line = f"mkdir -p {shlex.quote(str(target.parent))} && " + shlex.join(cmd)
+                sh("su", "-m", USER, "-c", line, check=True)
+            else:
+                sh(*cmd, check=True)
+        if name == "camera-fix":
+            sh("kldxref", "/boot/modules")
+            sh("sysrc", "-f", "/boot/loader.conf", "cuse_slab_load=YES", check=True)
+        if item.get("restart"):
+            # no pipes: a restarted daemon that keeps them open would hang us here
+            subprocess.run(["service", item["restart"], "restart"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        record(name)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def report(lines):
+    if lines:
+        (DB / "report").write_text("\n".join(lines) + "\n")
+        os.chmod(DB / "report", 0o644)
+        for line in lines:
+            sh("logger", "-t", "slab-repair", line)
+        print("\n".join(lines))
+
+
+def main():
+    global DRY
+    args = [a for a in sys.argv[1:] if a != "--retry"]
+    retry = "--retry" in sys.argv
+    action, names = (args[0], args[1:]) if args else ("all", [])
+    DRY = action in ("status", "test-build")
+    if action not in ("all", "quick", "build", "status", "test-build", "seed"):
+        sys.exit(__doc__)
+    if os.geteuid() != 0:
+        sys.exit("run it with doas")
+    DB.mkdir(parents=True, exist_ok=True)
+    os.chmod(DB, 0o755)
+    lock = open(DB / f"lock-{'quick' if action == 'quick' else 'main'}", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    fixed, failed = [], []
+    if action == "seed":
+        for name in ITEMS:
+            if all(version(p) for p in ITEMS[name]["deps"]) and all(Path(f).exists() for f in targets_of(ITEMS[name]).values()):
+                record(name)
+                print("recorded", name)
+        return
+    if action in ("all", "quick", "status"):
+        for name, fix in QUICK.items():
+            try:
+                result = fix()
+            except Exception as e:  # one broken fix must not stop the others
+                result = f"error: {e}"
+            if action == "status":
+                print(f"{name:18}{'ok' if result == 'ok' else 'NEEDS REPAIR' if result == 'repaired' else result}")
+            elif result == "repaired":
+                fixed.append(f"Repaired: {name}")
+            elif result != "ok":
+                failed.append(f"FAILED {name}: {result}")
+    if action in ("all", "build", "status"):
+        for name in ITEMS:
+            need = needs(name)
+            if action == "status":
+                print(f"{name:18}{'not installed' if need is None else 'NEEDS REPAIR' if need else 'ok'}")
+                continue
+            if not need:
+                continue
+            if state().get(name, {}).get("failed") == sig(ITEMS[name]) and not retry:
+                continue  # already tried for this version; do not rebuild at every boot
+            try:
+                build(name)
+                fixed.append(f"Rebuilt: {name}")
+            except Exception as e:
+                save(name, {**state().get(name, {}), "failed": sig(ITEMS[name])})
+                failed.append(f"FAILED {name}: {e}")
+    if action == "test-build":
+        for name in names or ITEMS:
+            started = time.time()
+            try:
+                build(name, install=False)
+                print(f"{name:18}builds  ({time.time() - started:.0f} s)", flush=True)
+            except Exception as e:
+                print(f"{name:18}FAILED: {e}", flush=True)
+        return
+    report(failed + fixed)
+
+
+main()

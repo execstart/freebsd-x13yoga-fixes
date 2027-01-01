@@ -1,0 +1,62 @@
+--- power.cpp.orig	2026-12-27 19:44:12.044368000 +0700
++++ ksystemstats-6.8.4/plugins/power/power.cpp	2026-12-27 19:44:12.055778000 +0700
+@@ -28,6 +28,31 @@
+     return battery.udi().mid(battery.udi().lastIndexOf(QLatin1Char('/')) + 1);
+ }
+ 
++#ifdef Q_OS_FREEBSD
++#include <QTimer>
++#include <dev/acpica/acpiio.h>
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++// Solid has no cycle count, so ask ACPI directly. Returns -1 if unavailable.
++static int acpiCycleCount(int unit)
++{
++    const int fd = open("/dev/acpi", O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return -1;
++    }
++    union acpi_battery_ioctl_arg arg = {};
++    arg.unit = unit;
++    const int result = ioctl(fd, ACPIIO_BATT_GET_BIX, &arg);
++    close(fd);
++    if (result != 0 || arg.bix.cycles == 0xffffffff) {
++        return -1;
++    }
++    return static_cast<int>(arg.bix.cycles);
++}
++#endif
++
+ class Battery : public KSysGuard::SensorObject {
+ public:
+     Battery(const Solid::Device &device, const QString &name, KSysGuard::SensorContainer *parent);
+@@ -86,6 +111,27 @@
+     chargePercent->setMax(100);
+     connect(battery, &Solid::Battery::chargePercentChanged, chargePercent, &KSysGuard::SensorProperty::setValue);
+ 
++#ifdef Q_OS_FREEBSD
++    // Solid's serial is the ACPI unit number on FreeBSD only by chance, so
++    // use the order in which batteries are created instead.
++    static int nextUnit = 0;
++    const int unit = nextUnit++;
++    if (const int cycles = acpiCycleCount(unit); cycles >= 0) {
++        auto cycleCount = new KSysGuard::SensorProperty("cycleCount", i18nc("@title", "Cycle Count"), cycles, this);
++        cycleCount->setShortName(i18nc("@title", "Cycle Count"));
++        cycleCount->setPrefix(name);
++        cycleCount->setUnit(KSysGuard::UnitNone);
++        cycleCount->setVariantType(QVariant::Int);
++        auto timer = new QTimer(this);
++        connect(timer, &QTimer::timeout, cycleCount, [cycleCount, unit] {
++            if (const int value = acpiCycleCount(unit); value >= 0) {
++                cycleCount->setValue(value);
++            }
++        });
++        timer->start(60000);
++    }
++#endif
++
+     // Solid reports negative of charging and positive for discharging
+     auto chargeRate = new KSysGuard::SensorProperty("chargeRate", i18nc("@title", "Charging Rate"), 0, this);
+     chargeRate->setShortName(i18nc("@title", "Charging  Rate"));

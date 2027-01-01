@@ -1,0 +1,14 @@
+# Licences
+
+Each patch or modified source is a derivative of its upstream project and is
+offered under that project's licence. See the SPDX headers upstream.
+
+| Part | Upstream |
+|---|---|
+| `security/face-unlock/freebsd.patch` | Gaze (GPL-3.0-or-later) |
+| `input/on-screen-keyboard/src` | wvkbd (GPL-3.0, see `LICENSE` there) |
+| `kde-apps/*` | KRDC, KGuiAddons, KIO Extras, KSystemStats (KDE licences, per file) |
+| `camera/cuse-leak` | FreeBSD (BSD) |
+| `display/hdmi-hotplug/drm-minor.patch` | libudev-devd |
+
+No licence has been chosen yet for the original scripts and drivers here.

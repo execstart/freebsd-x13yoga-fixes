@@ -1,0 +1,18 @@
+#!/bin/sh
+# PROVIDE: gazed
+# REQUIRE: DAEMON dbus
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=gazed
+rcvar=gazed_enable
+load_rc_config $name
+: ${gazed_enable:=NO}
+
+pidfile="/var/run/gazed-supervisor.pid"
+command="/usr/sbin/daemon"
+command_args="-f -r -R 10 -P ${pidfile} -o /var/log/gazed.log /usr/local/libexec/gazed"
+procname="/usr/sbin/daemon"
+
+run_rc_command "$1"

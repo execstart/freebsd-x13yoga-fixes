@@ -1,0 +1,6 @@
+#!/bin/sh
+# Telegram with a private OpenAL that has the PipeWire backend
+# (the FreeBSD openal-soft package is OSS only).
+LD_LIBRARY_PATH="$HOME/.local/lib/openal-pipewire${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH
+exec /usr/local/bin/Telegram "$@"

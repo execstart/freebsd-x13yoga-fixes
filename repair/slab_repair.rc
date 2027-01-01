@@ -1,0 +1,23 @@
+#!/bin/sh
+# PROVIDE: slab_repair
+# REQUIRE: FILESYSTEMS ldconfig
+# BEFORE: sddm
+# Puts customizations back after upgrades: quick fixes before the login screen,
+# rebuilds in the background. See /usr/local/sbin/slab-repair.
+
+. /etc/rc.subr
+
+name=slab_repair
+rcvar=slab_repair_enable
+start_cmd="slab_repair_start"
+stop_cmd=":"
+
+slab_repair_start()
+{
+	/usr/local/sbin/slab-repair quick
+	/usr/sbin/daemon -f /usr/local/sbin/slab-repair build
+}
+
+load_rc_config $name
+: ${slab_repair_enable:=NO}
+run_rc_command "$1"

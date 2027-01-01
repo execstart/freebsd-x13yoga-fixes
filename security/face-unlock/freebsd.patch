@@ -1,0 +1,778 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index df05c3d..47ed3c8 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -191,6 +191,26 @@ version = "0.23.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+ 
++[[package]]
++name = "bindgen"
++version = "0.72.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
++dependencies = [
++ "bitflags 2.13.2",
++ "cexpr",
++ "clang-sys",
++ "itertools 0.13.0",
++ "log",
++ "prettyplease",
++ "proc-macro2",
++ "quote",
++ "regex",
++ "rustc-hash",
++ "shlex 1.3.0",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "bit-set"
+ version = "0.5.3"
+@@ -337,7 +357,16 @@ dependencies = [
+  "find-msvc-tools",
+  "jobserver",
+  "libc",
+- "shlex",
++ "shlex 2.0.1",
++]
++
++[[package]]
++name = "cexpr"
++version = "0.6.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
++dependencies = [
++ "nom",
+ ]
+ 
+ [[package]]
+@@ -391,6 +420,7 @@ checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
+ dependencies = [
+  "glob",
+  "libc",
++ "libloading 0.8.9",
+ ]
+ 
+ [[package]]
+@@ -424,7 +454,7 @@ dependencies = [
+  "clap",
+  "clap_lex",
+  "is_executable",
+- "shlex",
++ "shlex 2.0.1",
+ ]
+ 
+ [[package]]
+@@ -1712,6 +1742,15 @@ version = "1.70.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+ 
++[[package]]
++name = "itertools"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
++dependencies = [
++ "either",
++]
++
+ [[package]]
+ name = "itertools"
+ version = "0.14.0"
+@@ -1831,6 +1870,16 @@ version = "0.2.192"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+ 
++[[package]]
++name = "libloading"
++version = "0.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
++dependencies = [
++ "cfg-if",
++ "windows-link 0.2.1",
++]
++
+ [[package]]
+ name = "libloading"
+ version = "0.9.1"
+@@ -2231,7 +2280,7 @@ dependencies = [
+  "opencv-binding-generator",
+  "pkg-config",
+  "semver",
+- "shlex",
++ "shlex 2.0.1",
+  "vcpkg",
+  "windows",
+  "winsplit",
+@@ -2248,7 +2297,7 @@ dependencies = [
+  "dunce",
+  "regex",
+  "semver",
+- "shlex",
++ "shlex 2.0.1",
+ ]
+ 
+ [[package]]
+@@ -2285,7 +2334,7 @@ version = "2.0.0-rc.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
+ dependencies = [
+- "libloading",
++ "libloading 0.9.1",
+  "ndarray",
+  "ort-sys",
+  "smallvec",
+@@ -2665,6 +2714,16 @@ version = "1.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4edb17caef3dff99bf51ec861740f49c9f101414b977badc7799eaa8e3f5784c"
+ 
++[[package]]
++name = "prettyplease"
++version = "0.2.37"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
++dependencies = [
++ "proc-macro2",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "proc-macro-crate"
+ version = "3.5.0"
+@@ -2909,6 +2968,12 @@ dependencies = [
+  "windows-sys 0.52.0",
+ ]
+ 
++[[package]]
++name = "rustc-hash"
++version = "2.1.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
++
+ [[package]]
+ name = "rustc_version"
+ version = "0.4.1"
+@@ -3121,6 +3186,12 @@ version = "1.1.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "dc6fe69c597f9c37bfeeeeeb33da3530379845f10be461a66d16d03eca2ded77"
+ 
++[[package]]
++name = "shlex"
++version = "1.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
++
+ [[package]]
+ name = "shlex"
+ version = "2.0.1"
+@@ -3664,6 +3735,7 @@ version = "0.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a7f972672926a3d3d18ecc04524720e4d20b7d1664a3fb73dbf7d4274196dbd9"
+ dependencies = [
++ "bindgen",
+  "pkg-config",
+  "target-lexicon 0.12.16",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index b061917..db58e62 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -50,7 +50,7 @@ libc = "0.2.192"
+ nalgebra = "0.35.0"
+ ndarray = "0.17.2"
+ nix = { version = "0.32.0", default-features = false }
+-opencv = { version = "0.102.0", default-features = false }
++opencv = { version = "0.102.0", default-features = false, features = ["clang-runtime"] }
+ ort = { version = "2.0.0-rc.15", default-features = false, features = [
+     "std",
+     "ndarray",
+@@ -75,7 +75,7 @@ tokio = "1.55.0"
+ toml_edit = "0.25.22"
+ tracing = "0.1.45"
+ tracing-subscriber = "0.3.24"
+-tss-esapi = "7.7.0"
++tss-esapi = { version = "7.7.0", features = ["generate-bindings"] }
+ ureq = "3.6.0"
+ uuid = "1.29.3"
+ which = "8.0.7"
+diff --git a/crates/gaze-cli/src/polkit.rs b/crates/gaze-cli/src/polkit.rs
+index 3d1e17e..51d0077 100644
+--- a/crates/gaze-cli/src/polkit.rs
++++ b/crates/gaze-cli/src/polkit.rs
+@@ -60,7 +60,19 @@ impl PolkitAgent {
+         let parent = unsafe { libc::getpid() };
+         unsafe {
+             cmd.pre_exec(move || {
+-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
++                #[cfg(target_os = "freebsd")]
++                let status = {
++                    let mut signal: libc::c_int = libc::SIGTERM;
++                    libc::procctl(
++                        libc::P_PID,
++                        0,
++                        libc::PROC_PDEATHSIG_CTL,
++                        std::ptr::from_mut(&mut signal).cast(),
++                    )
++                };
++                #[cfg(not(target_os = "freebsd"))]
++                let status = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
++                if status == -1 {
+                     return Err(std::io::Error::last_os_error());
+                 }
+                 if libc::getppid() != parent {
+diff --git a/crates/gaze-core/src/acceleration.rs b/crates/gaze-core/src/acceleration.rs
+index 15f242b..70be7ef 100644
+--- a/crates/gaze-core/src/acceleration.rs
++++ b/crates/gaze-core/src/acceleration.rs
+@@ -9,6 +9,7 @@ pub const RUNTIME_DIR: &str = "/usr/lib/gaze/runtimes";
+ 
+ /// Distro-packaged ONNX Runtime builds that can serve a vendor provider without registration.
+ pub const SYSTEM_RUNTIMES: &[&str] = &[
++    "/usr/local/lib/libonnxruntime.so.1",
+     "/usr/lib64/libonnxruntime.so.1",
+     "/usr/lib/libonnxruntime.so.1",
+     "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1",
+diff --git a/crates/gaze-core/src/config/mod.rs b/crates/gaze-core/src/config/mod.rs
+index 806af5c..585f439 100644
+--- a/crates/gaze-core/src/config/mod.rs
++++ b/crates/gaze-core/src/config/mod.rs
+@@ -12,9 +12,9 @@ mod security;
+ 
+ pub use security::{CustomSecurityForm, SecurityField, SecurityLevel, SecurityValidationError};
+ 
+-pub const CONFIG_PATH: &str = "/etc/gaze/config.toml";
++pub const CONFIG_PATH: &str = "/usr/local/etc/gaze/config.toml";
+ pub const CONFIG_VERSION: u32 = 1;
+-pub const USERS_DIR: &str = "/var/lib/gaze/users";
++pub const USERS_DIR: &str = "/var/db/gaze/users";
+ pub const MODELS_DIR: &str = "/var/cache/gaze";
+ pub const DEFAULT_RGB_CAMERA: &str = "primary";
+ pub const SECURITY_LEVEL_OPTIONS: [&str; 5] = ["low", "medium", "high", "maximum", "custom"];
+diff --git a/crates/gaze-core/src/dbus.rs b/crates/gaze-core/src/dbus.rs
+index e0c3355..2530fec 100644
+--- a/crates/gaze-core/src/dbus.rs
++++ b/crates/gaze-core/src/dbus.rs
+@@ -587,7 +587,11 @@ pub async fn connect_gaze() -> zbus::Result<GazeProxy<'static>> {
+ 
+ pub async fn connect_system_bus() -> zbus::Result<zbus::Connection> {
+     // PAM hosts must never interpret caller-controlled bus addresses, including unixexec.
+-    zbus::connection::Builder::address("unix:path=/run/dbus/system_bus_socket")
++    #[cfg(target_os = "freebsd")]
++    const SYSTEM_BUS: &str = "unix:path=/var/run/dbus/system_bus_socket";
++    #[cfg(not(target_os = "freebsd"))]
++    const SYSTEM_BUS: &str = "unix:path=/run/dbus/system_bus_socket";
++    zbus::connection::Builder::address(SYSTEM_BUS)
+         .build()
+         .await
+ }
+@@ -885,6 +889,119 @@ pub async fn active_session_uid_and_class_on(
+     Ok((session.uid, session.class))
+ }
+ 
++/// FreeBSD runs ConsoleKit2 instead of logind. It answers with methods rather than
++/// properties; any failed call is an error, so callers keep failing closed.
++#[cfg(target_os = "freebsd")]
++mod consolekit {
++    const NAME: &str = "org.freedesktop.ConsoleKit";
++
++    pub struct Session {
++        pub uid: u32,
++        pub seat: String,
++        pub path: zbus::OwnedObjectPath,
++    }
++
++    pub async fn manager(c: &zbus::Connection) -> zbus::Result<zbus::Proxy<'static>> {
++        zbus::Proxy::new(
++            c,
++            NAME,
++            "/org/freedesktop/ConsoleKit/Manager",
++            "org.freedesktop.ConsoleKit.Manager",
++        )
++        .await
++    }
++
++    pub async fn session(
++        c: &zbus::Connection,
++        path: zbus::OwnedObjectPath,
++    ) -> zbus::Result<zbus::Proxy<'static>> {
++        zbus::Proxy::new(c, NAME, path, "org.freedesktop.ConsoleKit.Session").await
++    }
++
++    pub async fn sessions(c: &zbus::Connection) -> anyhow::Result<Vec<Session>> {
++        let list: Vec<(String, u32, String, String, zbus::OwnedObjectPath)> =
++            manager(c).await?.call("ListSessions", &()).await?;
++        Ok(list
++            .into_iter()
++            .map(|(_, uid, _, seat, path)| Session { uid, seat, path })
++            .collect())
++    }
++}
++
++#[cfg(target_os = "freebsd")]
++pub async fn active_session_lookup_on(
++    connection: &zbus::Connection,
++) -> anyhow::Result<Option<ActiveSession>> {
++    let mut found: Option<ActiveSession> = None;
++    for entry in consolekit::sessions(connection).await? {
++        if !entry.seat.to_ascii_lowercase().ends_with("seat0") {
++            continue;
++        }
++        let session = consolekit::session(connection, entry.path.clone()).await?;
++        let active: bool = session.call("IsActive", &()).await?;
++        let local: bool = session.call("IsLocal", &()).await?;
++        if !(active && local) {
++            continue;
++        }
++        let class: String = session.call("GetSessionClass", &()).await?;
++        if let Some(other) = &found {
++            anyhow::ensure!(other.uid == entry.uid, "two users are active on seat0");
++        }
++        found = Some(ActiveSession {
++            uid: entry.uid,
++            class,
++            path: entry.path.to_string(),
++        });
++    }
++    Ok(found)
++}
++
++#[cfg(target_os = "freebsd")]
++pub async fn seat0_session_uids_on(connection: &zbus::Connection) -> anyhow::Result<Vec<u32>> {
++    Ok(consolekit::sessions(connection)
++        .await?
++        .into_iter()
++        .filter(|s| s.seat.to_ascii_lowercase().ends_with("seat0"))
++        .map(|s| s.uid)
++        .collect())
++}
++
++#[cfg(target_os = "freebsd")]
++pub async fn session_is_remote_on(connection: &zbus::Connection, pid: u32) -> anyhow::Result<bool> {
++    let path: zbus::OwnedObjectPath = consolekit::manager(connection)
++        .await?
++        .call("GetSessionByPID", &(pid,))
++        .await?;
++    let local: bool = consolekit::session(connection, path)
++        .await?
++        .call("IsLocal", &())
++        .await?;
++    Ok(!local)
++}
++
++#[cfg(target_os = "freebsd")]
++pub async fn uid_remote_session_host_on(
++    connection: &zbus::Connection,
++    uid: u32,
++    trusted: impl Fn(&str) -> bool,
++) -> anyhow::Result<Option<String>> {
++    for entry in consolekit::sessions(connection).await? {
++        if entry.uid != uid {
++            continue;
++        }
++        let session = consolekit::session(connection, entry.path).await?;
++        if session.call::<_, _, bool>("IsLocal", &()).await? {
++            continue;
++        }
++        let host: String = session.call("GetRemoteHostName", &()).await.unwrap_or_default();
++        if !trusted(&host) {
++            return Ok(Some(host));
++        }
++    }
++    Ok(None)
++}
++
++#[cfg(not(target_os = "freebsd"))]
+ /// `Ok(None)` means logind answered and the seat has no active session. `Err` means the lookup
+ /// failed, which is not an idle seat: a bystander's session may be active and simply unreadable.
+ pub async fn active_session_lookup_on(
+@@ -928,6 +1045,7 @@ pub async fn active_session_on(connection: &zbus::Connection) -> anyhow::Result<
+         .ok_or_else(|| anyhow::anyhow!("seat0 has no active session"))
+ }
+ 
++#[cfg(not(target_os = "freebsd"))]
+ /// Returns every seat0 session's uid, including background sessions.
+ /// An empty ActiveSession on the foreground VT does not mean the seat is unoccupied.
+ pub async fn seat0_session_uids_on(connection: &zbus::Connection) -> anyhow::Result<Vec<u32>> {
+@@ -956,6 +1074,7 @@ pub async fn seat0_session_uids_on(connection: &zbus::Connection) -> anyhow::Res
+     Ok(uids)
+ }
+ 
++#[cfg(not(target_os = "freebsd"))]
+ /// Checks whether logind marks the session owning `pid` as remote.
+ /// An unreachable logind or missing session is an error, never evidence of locality.
+ pub async fn session_is_remote_on(connection: &zbus::Connection, pid: u32) -> anyhow::Result<bool> {
+@@ -995,6 +1114,7 @@ pub async fn session_paths_on(connection: &zbus::Connection) -> anyhow::Result<V
+         .collect())
+ }
+ 
++#[cfg(not(target_os = "freebsd"))]
+ /// The `RemoteHost` of the first live remote session of `uid` from a host `trusted` does not
+ /// accept, or `None` when there is no such session. An empty host means it could not be read.
+ pub async fn uid_remote_session_host_on(
+diff --git a/crates/gaze-core/src/ir/led.rs b/crates/gaze-core/src/ir/led.rs
+index 8a2e5e4..397ea2f 100644
+--- a/crates/gaze-core/src/ir/led.rs
++++ b/crates/gaze-core/src/ir/led.rs
+@@ -112,6 +112,18 @@ impl IrLed {
+             });
+         }
+ 
++        // FreeBSD has no sysfs modalias to look the camera up by. Probe for Microsoft's
++        // standard face authentication control; other cameras get no emitter.
++        #[cfg(target_os = "freebsd")]
++        {
++            let profile = cached_profile(node, node, || probe_face_auth_profile(node, 0, 0))?;
++            return Some(Self {
++                node: node.to_string(),
++                backend: IrLedBackend::Uvc(profile),
++            });
++        }
++
++        #[allow(unreachable_code)]
+         let modalias = read_modalias(node)?;
+         let (vid, pid) = parse_modalias(&modalias)?;
+ 
+diff --git a/crates/gaze-security/src/keyring.rs b/crates/gaze-security/src/keyring.rs
+index a0285c7..185e6f3 100644
+--- a/crates/gaze-security/src/keyring.rs
++++ b/crates/gaze-security/src/keyring.rs
+@@ -15,8 +15,8 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
+ use std::path::{Path, PathBuf};
+ pub use zeroize::Zeroizing;
+ 
+-pub const STORE_DIR: &str = "/var/lib/gaze/keyring";
+-pub const KWALLET_STORE_DIR: &str = "/var/lib/gaze/kwallet";
++pub const STORE_DIR: &str = "/var/db/gaze/keyring";
++pub const KWALLET_STORE_DIR: &str = "/var/db/gaze/kwallet";
+ 
+ #[derive(Clone, Copy, PartialEq, Eq)]
+ pub enum Backend {
+@@ -86,6 +86,45 @@ impl Account {
+         Ok(unsafe { (*result).pw_uid })
+     }
+ 
++    #[cfg(target_os = "freebsd")]
++    pub fn lookup(username: &str) -> anyhow::Result<Self> {
++        let uid = Self::uid(username)?;
++        ensure!(uid != 0, "root keyring enrollment is not supported");
++        let name = CString::new(username)?;
++        let mut buffer = Zeroizing::new(vec![0u8; 65536]);
++
++        // FreeBSD has no shadow file API: getpwnam_r returns the hash to root.
++        let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
++        let mut result = std::ptr::null_mut();
++        let status = unsafe {
++            libc::getpwnam_r(
++                name.as_ptr(),
++                record.as_mut_ptr(),
++                buffer.as_mut_ptr().cast(),
++                buffer.len(),
++                &mut result,
++            )
++        };
++        ensure!(status == 0 && !result.is_null(), "no password record");
++        let record = unsafe { &*result };
++        let now = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)?
++            .as_secs() as i64;
++        ensure!(
++            record.pw_change == 0 || record.pw_change > now,
++            "account requires a password change"
++        );
++        ensure!(!record.pw_passwd.is_null(), "no password record");
++        let hash = unsafe { CStr::from_ptr(record.pw_passwd) }.to_bytes();
++        // "*" is also what a non-root caller sees, so this fails closed.
++        ensure!(
++            !hash.is_empty() && !matches!(hash[0], b'!' | b'*'),
++            "account password is empty or locked"
++        );
++        Ok(Self::bound_to(uid, username, hash))
++    }
++
++    #[cfg(not(target_os = "freebsd"))]
+     pub fn lookup(username: &str) -> anyhow::Result<Self> {
+         let uid = Self::uid(username)?;
+         ensure!(uid != 0, "root keyring enrollment is not supported");
+diff --git a/crates/gaze-vision/src/camera/source.rs b/crates/gaze-vision/src/camera/source.rs
+index 045117b..0d15267 100644
+--- a/crates/gaze-vision/src/camera/source.rs
++++ b/crates/gaze-vision/src/camera/source.rs
+@@ -512,6 +512,44 @@ pub(super) fn device_video_node(device: &gstreamer::Device) -> Option<String> {
+ /// True when the node has a PCI or USB device ancestor, or a platform device that firmware
+ /// (device tree or ACPI) describes, like SoC ISPs. Test drivers such as vivid register
+ /// platform devices too, but nothing in firmware vouches for them.
++#[cfg(target_os = "freebsd")]
++pub fn is_physical_node(node: &str) -> bool {
++    // FreeBSD has no sysfs. Camera nodes are created through /dev/cuse, which only root
++    // can open. Accept a node only if webcamd (or root) owns it, others cannot write to it,
++    // and it identifies as a real USB video device.
++    use std::os::unix::fs::OpenOptionsExt;
++    if video_node_index(node).is_none() || node_grants_untrusted_write(node) {
++        return false;
++    }
++    let Ok(file) = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NONBLOCK)
++        .open(node)
++    else {
++        return false;
++    };
++    let mut cap = V4l2Capability {
++        _driver: [0; 16],
++        _card: [0; 32],
++        _bus_info: [0; 32],
++        _version: 0,
++        capabilities: 0,
++        device_caps: 0,
++        _reserved: [0; 3],
++    };
++    if unsafe { ioctl::querycap(file.as_raw_fd(), &mut cap) }.is_err() {
++        return false;
++    }
++    cap._driver.starts_with(b"uvcvideo\0") && cap._bus_info.starts_with(b"usb-")
++}
++
++#[cfg(target_os = "freebsd")]
++fn webcamd_uid() -> Option<u32> {
++    let user = unsafe { libc::getpwnam(c"webcamd".as_ptr()) };
++    (!user.is_null()).then(|| unsafe { (*user).pw_uid })
++}
++
++#[cfg(not(target_os = "freebsd"))]
+ pub fn is_physical_node(node: &str) -> bool {
+     if video_node_index(node).is_none() {
+         return false;
+@@ -622,6 +660,12 @@ fn same_char_device(a: &str, b: &str) -> bool {
+ /// replay vector a trusted bridge node must not have: anyone able to feed the node could pass
+ /// recorded footage off as the real sensor.
+ pub fn node_grants_untrusted_write(node: &str) -> bool {
++    #[cfg(target_os = "freebsd")]
++    return std::fs::metadata(node).is_ok_and(|metadata| {
++        metadata.mode() & 0o002 != 0
++            || (metadata.uid() != 0 && Some(metadata.uid()) != webcamd_uid())
++    });
++    #[cfg(not(target_os = "freebsd"))]
+     std::fs::metadata(node).is_ok_and(|metadata| {
+         metadata.mode() & 0o002 != 0
+             || (metadata.uid() != 0 && metadata.mode() & 0o200 != 0)
+@@ -629,9 +673,17 @@ pub fn node_grants_untrusted_write(node: &str) -> bool {
+     })
+ }
+ 
++#[cfg(target_os = "freebsd")]
+ /// True when the node's POSIX ACL grants write to a named user or group (for example the
+ /// `uaccess` entry udev adds for the seat user).
+-fn acl_grants_named_write(node: &str) -> bool {
++fn acl_grants_named_write(_node: &str) -> bool {
++    // FreeBSD's devfs has no ACLs; owner and mode are checked by the caller.
++    false
++}
++
++#[cfg(not(target_os = "freebsd"))]
++#[allow(dead_code)]
++fn acl_grants_named_write_linux(node: &str) -> bool {
+     let Ok(path) = std::ffi::CString::new(node) else {
+         return false;
+     };
+diff --git a/crates/gazed/src/daemon/watch.rs b/crates/gazed/src/daemon/watch.rs
+index c5b507d..ada2453 100644
+--- a/crates/gazed/src/daemon/watch.rs
++++ b/crates/gazed/src/daemon/watch.rs
+@@ -3,6 +3,7 @@
+ 
+ use super::access::reconcile_account;
+ use super::*;
++#[cfg(not(target_os = "freebsd"))]
+ use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+ use tracing::debug;
+@@ -130,7 +131,7 @@ async fn trigger_wake_prewarm(prewarm: WakePrewarm, conn: zbus::Connection) {
+     });
+ }
+ 
+-const RESUME_SEEN_MARKER: &str = "/run/gaze/resume-seen";
++const RESUME_SEEN_MARKER: &str = "/var/run/gaze/resume-seen";
+ 
+ pub fn resume_seen_marker_exists() -> bool {
+     std::path::Path::new(RESUME_SEEN_MARKER).exists()
+@@ -321,6 +322,7 @@ fn date_owner_records(
+ 
+ /// Forget accounts deleted while the daemon was stopped, then keep watching for deletions.
+ pub fn watch_deleted_accounts(db: Arc<Mutex<UserDatabase>>, duress_lockout: Arc<DuressLockout>) {
++    #[cfg(not(target_os = "freebsd"))]
+     let inotify = Inotify::init(InitFlags::IN_CLOEXEC).and_then(|inotify| {
+         let changes = AddWatchFlags::IN_MOVED_TO | AddWatchFlags::IN_CLOSE_WRITE;
+         inotify.add_watch("/etc", changes).map(|_| inotify)
+@@ -348,6 +350,21 @@ pub fn watch_deleted_accounts(db: Arc<Mutex<UserDatabase>>, duress_lockout: Arc<
+         date_owner_records(&mut store, &duress_lockout, &resolved, &accounts);
+         drop(store);
+ 
++        // FreeBSD: check the account database for changes instead of inotify.
++        #[cfg(target_os = "freebsd")]
++        {
++            let stamp = || std::fs::metadata("/etc/passwd").and_then(|m| m.modified()).ok();
++            let mut seen = stamp();
++            loop {
++                std::thread::sleep(std::time::Duration::from_secs(30));
++                let now = stamp();
++                if now.is_some() && now != seen {
++                    seen = now;
++                    forget_deleted();
++                }
++            }
++        }
++        #[cfg(not(target_os = "freebsd"))]
+         let inotify = match inotify {
+             Ok(inotify) => inotify,
+             Err(error) => {
+@@ -355,6 +372,7 @@ pub fn watch_deleted_accounts(db: Arc<Mutex<UserDatabase>>, duress_lockout: Arc<
+                 return;
+             }
+         };
++        #[cfg(not(target_os = "freebsd"))]
+         loop {
+             match inotify.read_events() {
+                 Ok(events) => {
+diff --git a/crates/gazed/src/duress.rs b/crates/gazed/src/duress.rs
+index 41e2ef2..f7701e5 100644
+--- a/crates/gazed/src/duress.rs
++++ b/crates/gazed/src/duress.rs
+@@ -17,7 +17,7 @@ use gaze_vision::inference::{ModelFile, create_session};
+ 
+ use crate::users::UserDatabase;
+ 
+-pub const DURESS_DIR: &str = "/var/lib/gaze/duress";
++pub const DURESS_DIR: &str = "/var/db/gaze/duress";
+ 
+ const INPUT_SIZE: u32 = 32;
+ // Intel's demo crops 1.8x the corner-to-corner eye width, which is about 0.8x the
+diff --git a/crates/gazed/src/main.rs b/crates/gazed/src/main.rs
+index 4da35c0..311df94 100644
+--- a/crates/gazed/src/main.rs
++++ b/crates/gazed/src/main.rs
+@@ -90,7 +90,26 @@ fn harden_process() -> anyhow::Result<()> {
+         "cannot disable core dumps: {}",
+         std::io::Error::last_os_error()
+     );
++    #[cfg(target_os = "freebsd")]
++    {
++        // Same intent as PR_SET_DUMPABLE=0: no debugger and no core dump.
++        let mut disable: libc::c_int = libc::PROC_TRACE_CTL_DISABLE;
++        anyhow::ensure!(
++            unsafe {
++                libc::procctl(
++                    libc::P_PID,
++                    0,
++                    libc::PROC_TRACE_CTL,
++                    std::ptr::from_mut(&mut disable).cast(),
++                )
++            } == 0,
++            "cannot mark gazed non-dumpable: {}",
++            std::io::Error::last_os_error()
++        );
++    }
++    #[cfg(not(target_os = "freebsd"))]
+     let not_dumpable: libc::c_ulong = 0;
++    #[cfg(not(target_os = "freebsd"))]
+     anyhow::ensure!(
+         unsafe { libc::prctl(libc::PR_SET_DUMPABLE, not_dumpable) } == 0,
+         "cannot mark gazed non-dumpable: {}",
+diff --git a/crates/gazed/src/tpm/mod.rs b/crates/gazed/src/tpm/mod.rs
+index f593aa6..a420f63 100644
+--- a/crates/gazed/src/tpm/mod.rs
++++ b/crates/gazed/src/tpm/mod.rs
+@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
+ 
+ use crate::crypto::KEY_LEN;
+ 
+-pub const STATE_DIR: &str = "/var/lib/gaze/tpm";
++pub const STATE_DIR: &str = "/var/db/gaze/tpm";
+ 
+ mod store;
+ #[cfg(test)]
+@@ -472,7 +472,7 @@ mod tests {
+ 
+     #[test]
+     fn the_state_directory_lives_under_var_lib() {
+-        assert_eq!(STATE_DIR, "/var/lib/gaze/tpm");
++        assert_eq!(STATE_DIR, "/var/db/gaze/tpm");
+         assert!(Path::new(STATE_DIR).is_absolute());
+     }
+ 
+diff --git a/crates/gazed/src/users/mod.rs b/crates/gazed/src/users/mod.rs
+index cabf988..5ffc211 100644
+--- a/crates/gazed/src/users/mod.rs
++++ b/crates/gazed/src/users/mod.rs
+@@ -84,7 +84,7 @@ fn exchange_dirs(left: &Path, right: &Path) -> std::io::Result<()> {
+     #[cfg(target_os = "macos")]
+     let result = unsafe { libc::renamex_np(left.as_ptr(), right.as_ptr(), libc::RENAME_SWAP) };
+     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+-    let result = {
++    let result: libc::c_int = {
+         let _ = (left, right);
+         return Err(std::io::Error::new(
+             std::io::ErrorKind::Unsupported,
+diff --git a/crates/pam-gaze/build.rs b/crates/pam-gaze/build.rs
+index 8c9b6ff..08940ce 100644
+--- a/crates/pam-gaze/build.rs
++++ b/crates/pam-gaze/build.rs
+@@ -3,4 +3,8 @@
+ 
+ fn main() {
+     println!("cargo:rustc-link-lib=pam");
++    // FreeBSD port: the module starts threads, so unloading it from under them crashes the host.
++    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("freebsd") {
++        println!("cargo:rustc-cdylib-link-arg=-Wl,-z,nodelete");
++    }
+ }
+diff --git a/crates/pam-gaze/src/core/mod.rs b/crates/pam-gaze/src/core/mod.rs
+index 83fa404..7e35ffa 100644
+--- a/crates/pam-gaze/src/core/mod.rs
++++ b/crates/pam-gaze/src/core/mod.rs
+@@ -38,7 +38,10 @@ pub type SecretString = Zeroizing<String>;
+ pub type SecretBytes = Zeroizing<Vec<u8>>;
+ 
+ pub const PAM_SUCCESS: c_int = 0;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_AUTH_ERR: c_int = 7;
++#[cfg(target_os = "freebsd")]
++pub const PAM_AUTH_ERR: c_int = 9;
+ pub const PAM_SERVICE_ERR: c_int = 3;
+ pub const PAM_CONV: c_int = 5;
+ pub const PAM_SERVICE: c_int = 1;
+@@ -49,15 +52,33 @@ pub const PAM_TEXT_INFO: c_int = 4;
+ pub const PAM_ERROR_MSG: c_int = 3;
+ pub const PAM_PROMPT_ECHO_OFF: c_int = 1;
+ pub const PAM_PROMPT_ECHO_ON: c_int = 2;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_AUTHINFO_UNAVAIL: c_int = 9;
++#[cfg(target_os = "freebsd")]
++pub const PAM_AUTHINFO_UNAVAIL: c_int = 12;
+ pub const PAM_IGNORE: c_int = 25;
+ 
+ pub const PAM_DISALLOW_NULL_AUTHTOK: c_int = 0x0001;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_SILENT: c_int = 0x8000;
++#[cfg(target_os = "freebsd")]
++pub const PAM_SILENT: c_int = i32::MIN;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_ESTABLISH_CRED: c_int = 0x0002;
++#[cfg(target_os = "freebsd")]
++pub const PAM_ESTABLISH_CRED: c_int = 0x1;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_DELETE_CRED: c_int = 0x0004;
++#[cfg(target_os = "freebsd")]
++pub const PAM_DELETE_CRED: c_int = 0x2;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_REINITIALIZE_CRED: c_int = 0x0008;
++#[cfg(target_os = "freebsd")]
++pub const PAM_REINITIALIZE_CRED: c_int = 0x4;
++#[cfg(not(target_os = "freebsd"))]
+ pub const PAM_REFRESH_CRED: c_int = 0x0010;
++#[cfg(target_os = "freebsd")]
++pub const PAM_REFRESH_CRED: c_int = 0x8;
+ 
+ pub fn caller_wants_silence(flags: c_int) -> bool {
+     flags & PAM_SILENT != 0

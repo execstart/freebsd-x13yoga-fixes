@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Reload touchpad gestures
+Exec=@HOME@/.local/bin/inputactions-reload
+OnlyShowIn=KDE;
+NoDisplay=true

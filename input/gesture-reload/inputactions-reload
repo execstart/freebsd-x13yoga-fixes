@@ -1,0 +1,21 @@
+#!/bin/sh
+# InputActions sees no touchpad input after login until its config is reloaded.
+# One early reload was not enough, so reload every 15 s until it reports a touch
+# (the "fingers" value stops being <null>), for up to 5 minutes. Log:
+# ~/.local/state/inputactions-reload.log
+mkdir -p "$HOME/.local/state"
+exec >"$HOME/.local/state/inputactions-reload.log" 2>&1
+log() { echo "$(date '+%F %T') $*"; }
+log started
+i=0
+while [ $i -lt 20 ]; do
+	sleep 15
+	i=$((i + 1))
+	v=$(qdbus6 org.inputactions / org.inputactions.variables) || { log "plugin not there yet"; continue; }
+	if printf '%s\n' "$v" | grep -q '^fingers: [0-9]'; then
+		log "touch seen, done"
+		exit 0
+	fi
+	qdbus6 org.inputactions / org.inputactions.reloadConfig && log reloaded
+done
+log "gave up"

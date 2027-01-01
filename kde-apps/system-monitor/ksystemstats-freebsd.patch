@@ -1,0 +1,339 @@
+--- a/plugins/disks/disks.h
++++ b/plugins/disks/disks.h
+@@ -9,6 +9,8 @@
+ 
+ #include <QObject>
+ #include <QElapsedTimer>
++#include <QHash>
++#include <QProcess>
+ 
+ #include "systemstats/SensorPlugin.h"
+ 
+@@ -16,8 +18,14 @@
+     class Device;
+     class StorageVolume;
+ }
++namespace KSysGuard {
++    class SensorProperty;
++}
+ 
+ class VolumeObject;
++namespace KSysGuard {
++    class SensorObject;
++}
+ 
+ class DisksPlugin : public KSysGuard::SensorPlugin
+ 
+@@ -41,6 +49,20 @@
+ 
+     QHash<QString, VolumeObject*> m_volumesByDevice;
+     QElapsedTimer m_elapsedTimer;
++#ifdef Q_OS_FREEBSD
++    // Solid does not list ZFS datasets, so pools are read through zfs(8).
++    struct ZfsPool {
++        KSysGuard::SensorObject *object;
++        KSysGuard::SensorProperty *total;
++        KSysGuard::SensorProperty *used;
++        KSysGuard::SensorProperty *free;
++    };
++    void startZfsQuery();
++    void readZfsPools();
++    void updateZfsPools();
++    QHash<QString, ZfsPool> m_zfsPools;
++    QProcess m_zfs;
++#endif
+ };
+ 
+ #endif
+--- a/plugins/disks/disks.cpp
++++ b/plugins/disks/disks.cpp
+@@ -49,6 +49,9 @@
+     KSysGuard::SensorProperty *m_free = nullptr;
+     KSysGuard::SensorProperty *m_readRate = nullptr;
+     KSysGuard::SensorProperty *m_writeRate = nullptr;
++    // Running totals since boot, only for whole disks.
++    KSysGuard::SensorProperty *m_totalRead = nullptr;
++    KSysGuard::SensorProperty *m_totalWrite = nullptr;
+     quint64 m_bytesRead = 0;
+     quint64 m_bytesWritten = 0;
+     bool m_rootDevice = false;
+@@ -120,6 +123,13 @@
+         freePercent->setBaseSensor(m_free);
+     } else {
+         m_rootDevice = true;
++        m_totalRead = new KSysGuard::SensorProperty("totalRead", i18nc("@title", "Total Read"), 0, this);
++        m_totalWrite = new KSysGuard::SensorProperty("totalWrite", i18nc("@title", "Total Written"), 0, this);
++        for (auto property : {m_totalRead, m_totalWrite}) {
++            property->setPrefix(device.displayName());
++            property->setUnit(KSysGuard::UnitByte);
++            property->setVariantType(QVariant::ULongLong);
++        }
+     }
+ }
+ 
+@@ -157,6 +167,10 @@
+     }
+     m_bytesRead = read;
+     m_bytesWritten = written;
++    if (m_totalRead) {
++        m_totalRead->setValue(read);
++        m_totalWrite->setValue(written);
++    }
+ }
+ 
+ DisksPlugin::DisksPlugin(QObject *parent, const QVariantList &args)
+@@ -182,6 +196,12 @@
+             }
+         }
+     });
++#ifdef Q_OS_FREEBSD
++    // First run is synchronous so the pools exist before the "all disks" sensors are built.
++    connect(&m_zfs, &QProcess::finished, this, &DisksPlugin::readZfsPools);
++    startZfsQuery();
++    m_zfs.waitForFinished(3000);
++#endif
+     addAggregateSensors();
+ #ifdef Q_OS_FREEBSD
+     geom_stats_open();
+@@ -333,10 +353,88 @@
+         free->setMax(total->value().toULongLong());
+         used->setMax(total->value().toULongLong());
+     });
++}
++
++#ifdef Q_OS_FREEBSD
++void DisksPlugin::startZfsQuery()
++{
++    if (m_zfs.state() == QProcess::NotRunning) {
++        // -d 0: one line per pool (its root dataset), exact byte counts.
++        m_zfs.start(QStringLiteral("/sbin/zfs"), {"list", "-Hp", "-d", "0", "-o", "name,used,avail"});
++    }
++}
++
++void DisksPlugin::readZfsPools()
++{
++    if (m_zfs.exitStatus() != QProcess::NormalExit || m_zfs.exitCode() != 0) {
++        return;
++    }
++    const auto lines = m_zfs.readAllStandardOutput().split('\n');
++    for (const auto &line : lines) {
++        const auto fields = line.split('\t');
++        if (fields.size() != 3) {
++            continue;
++        }
++        const QString name = QString::fromUtf8(fields[0]);
++        const quint64 used = fields[1].toULongLong();
++        const quint64 free = fields[2].toULongLong();
++        if (!m_zfsPools.contains(name)) {
++            auto object = new KSysGuard::SensorObject(name, name, containers()[0]);
++            new KSysGuard::SensorProperty("name", i18nc("@title", "Name"), name, object);
++            ZfsPool pool{object,
++                         new KSysGuard::SensorProperty("total", i18nc("@title", "Total Space"), used + free, object),
++                         new KSysGuard::SensorProperty("used", i18nc("@title", "Used Space"), used, object),
++                         new KSysGuard::SensorProperty("free", i18nc("@title", "Free Space"), free, object)};
++            for (auto property : {pool.total, pool.used, pool.free}) {
++                property->setUnit(KSysGuard::UnitByte);
++                property->setVariantType(QVariant::ULongLong);
++            }
++            auto usedPercent = new KSysGuard::PercentageSensor(object, "usedPercent", i18nc("@title", "Percentage Used"));
++            usedPercent->setBaseSensor(pool.used);
++            auto freePercent = new KSysGuard::PercentageSensor(object, "freePercent", i18nc("@title", "Percentage Free"));
++            freePercent->setBaseSensor(pool.free);
++            m_zfsPools.insert(name, pool);
++        }
++        const ZfsPool &pool = m_zfsPools[name];
++        pool.used->setMax(used + free);
++        pool.free->setMax(used + free);
++        pool.total->setValue(used + free);
++        pool.used->setValue(used);
++        pool.free->setValue(free);
++    }
++
++    if (auto all = containers()[0]->object(QStringLiteral("all"))) {
++        quint64 capacity = 0;
++        for (const auto &pool : std::as_const(m_zfsPools)) {
++            capacity += pool.total->value().toULongLong();
++        }
++        for (auto volume : std::as_const(m_volumesByDevice)) {
++            auto total = volume->sensor(QStringLiteral("total"));
++            if (total && !volume->isRootDevice() && !volume->mountPoint.isEmpty()) {
++                capacity += total->value().toULongLong();
++            }
++        }
++        all->sensor(QStringLiteral("used"))->setMax(capacity);
++        all->sensor(QStringLiteral("free"))->setMax(capacity);
++    }
+ }
+ 
++void DisksPlugin::updateZfsPools()
++{
++    for (const auto &pool : std::as_const(m_zfsPools)) {
++        if (pool.object->isSubscribed()) {
++            startZfsQuery();
++            return;
++        }
++    }
++}
++#endif
++
+ void DisksPlugin::update()
+ {
++#ifdef Q_OS_FREEBSD
++    updateZfsPools();
++#endif
+     bool anySubscribed = false;
+     for (auto volume : m_volumesByDevice) {
+         if (volume->isSubscribed()) {
+--- a/plugins/memory/freebsdbackend.h
++++ b/plugins/memory/freebsdbackend.h
+@@ -10,7 +10,10 @@
+ #include "backend.h"
+ 
+ #include <QList>
++#include <array>
+ 
++#include <QList>
++
+ #include <kvm.h> // can't forward declare typedefed kvm_t
+ 
+ namespace KSysGuard
+@@ -23,6 +26,8 @@
+     FreeBsdMemoryBackend(KSysGuard::SensorContainer *container);
+     void update() override;
+ private:
++    // Where physical memory is: active, inactive, laundry, wired (without ARC), ZFS ARC.
++    std::array<KSysGuard::SensorProperty *, 5> m_breakdown = {};
+     void makeSensors() override;
+     unsigned long long pagesToBytes(uint32_t pages);
+ 
+--- a/plugins/memory/freebsdbackend.cpp
++++ b/plugins/memory/freebsdbackend.cpp
+@@ -13,6 +13,8 @@
+ #include <fcntl.h>
+ #include <sys/types.h>
+ #include <sys/sysctl.h>
++
++#include <KLocalizedString>
+ #include <unistd.h>
+ 
+ #include "debug.h"
+@@ -63,6 +65,25 @@
+     m_buffer = bufferSensor;
+     m_sysctlSensors.push_back(bufferSensor);
+ 
++    const std::array<std::pair<QString, QString>, 5> breakdown = {{
++        {QStringLiteral("active"), i18nc("@title", "Active")},
++        {QStringLiteral("inactive"), i18nc("@title", "Inactive")},
++        {QStringLiteral("laundry"), i18nc("@title", "Laundry")},
++        {QStringLiteral("wired"), i18nc("@title", "Wired (without ZFS cache)")},
++        {QStringLiteral("arc"), i18nc("@title", "ZFS Cache (ARC)")},
++    }};
++    unsigned long long physicalBytes = 0;
++    readSysctl("hw.physmem", &physicalBytes);
++    for (std::size_t i = 0; i < breakdown.size(); ++i) {
++        auto property = new KSysGuard::SensorProperty(breakdown[i].first, m_physicalObject);
++        property->setName(breakdown[i].second);
++        property->setShortName(breakdown[i].second);
++        property->setUnit(KSysGuard::UnitByte);
++        property->setVariantType(QVariant::ULongLong);
++        property->setMax(physicalBytes);
++        m_breakdown[i] = property;
++    }
++
+     m_swapTotal = new KSysGuard::SensorProperty(QStringLiteral("total"), m_swapObject);
+     m_swapUsed = new KSysGuard::SensorProperty(QStringLiteral("used"), m_swapObject);
+     m_swapFree = new KSysGuard::SensorProperty(QStringLiteral("free"), m_swapObject);
+@@ -89,8 +110,30 @@
+         sysctlSensor->update();
+     }
+ 
+-    m_used->setValue(m_total->value().toULongLong() - m_free->value().toULongLong());
++    // Read the sysctls directly: the "total" and "free" sensors only refresh while
++    // something is watching them, so "used" was wrong on its own.
++    unsigned long long physicalBytes = 0;
++    uint32_t freePages = 0;
++    if (readSysctl("hw.physmem", &physicalBytes) && readSysctl("vm.stats.vm.v_free_count", &freePages)) {
++        m_used->setValue(physicalBytes - pagesToBytes(freePages));
++    }
+ 
++    uint32_t active = 0;
++    uint32_t inactive = 0;
++    uint32_t laundry = 0;
++    uint32_t wired = 0;
++    if (readSysctl("vm.stats.vm.v_active_count", &active) && readSysctl("vm.stats.vm.v_inactive_count", &inactive)
++        && readSysctl("vm.stats.vm.v_laundry_count", &laundry) && readSysctl("vm.stats.vm.v_wire_count", &wired)) {
++        uint64_t arc = 0; // stays 0 without ZFS
++        readSysctl("kstat.zfs.misc.arcstats.size", &arc);
++        const unsigned long long wiredBytes = pagesToBytes(wired);
++        m_breakdown[0]->setValue(pagesToBytes(active));
++        m_breakdown[1]->setValue(pagesToBytes(inactive));
++        m_breakdown[2]->setValue(pagesToBytes(laundry));
++        m_breakdown[3]->setValue(wiredBytes > arc ? wiredBytes - arc : 0ULL);
++        m_breakdown[4]->setValue(static_cast<unsigned long long>(arc));
++    }
++
+     uint32_t activePages = 0;
+     uint32_t inactivePages = 0;
+     if (readSysctl("vm.stats.vm.v_active_count", &activePages) && readSysctl("vm.stats.vm.v_inactive_count", &inactivePages)) {
+--- a/plugins/power/power.cpp
++++ b/plugins/power/power.cpp
+@@ -28,6 +28,31 @@
+     return battery.udi().mid(battery.udi().lastIndexOf(QLatin1Char('/')) + 1);
+ }
+ 
++#ifdef Q_OS_FREEBSD
++#include <QTimer>
++#include <dev/acpica/acpiio.h>
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++// Solid has no cycle count, so ask ACPI directly. Returns -1 if unavailable.
++static int acpiCycleCount(int unit)
++{
++    const int fd = open("/dev/acpi", O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return -1;
++    }
++    union acpi_battery_ioctl_arg arg = {};
++    arg.unit = unit;
++    const int result = ioctl(fd, ACPIIO_BATT_GET_BIX, &arg);
++    close(fd);
++    if (result != 0 || arg.bix.cycles == 0xffffffff) {
++        return -1;
++    }
++    return static_cast<int>(arg.bix.cycles);
++}
++#endif
++
+ class Battery : public KSysGuard::SensorObject {
+ public:
+     Battery(const Solid::Device &device, const QString &name, KSysGuard::SensorContainer *parent);
+@@ -86,6 +111,27 @@
+     chargePercent->setMax(100);
+     connect(battery, &Solid::Battery::chargePercentChanged, chargePercent, &KSysGuard::SensorProperty::setValue);
+ 
++#ifdef Q_OS_FREEBSD
++    // Solid's serial is the ACPI unit number on FreeBSD only by chance, so
++    // use the order in which batteries are created instead.
++    static int nextUnit = 0;
++    const int unit = nextUnit++;
++    if (const int cycles = acpiCycleCount(unit); cycles >= 0) {
++        auto cycleCount = new KSysGuard::SensorProperty("cycleCount", i18nc("@title", "Cycle Count"), cycles, this);
++        cycleCount->setShortName(i18nc("@title", "Cycle Count"));
++        cycleCount->setPrefix(name);
++        cycleCount->setUnit(KSysGuard::UnitNone);
++        cycleCount->setVariantType(QVariant::Int);
++        auto timer = new QTimer(this);
++        connect(timer, &QTimer::timeout, cycleCount, [cycleCount, unit] {
++            if (const int value = acpiCycleCount(unit); value >= 0) {
++                cycleCount->setValue(value);
++            }
++        });
++        timer->start(60000);
++    }
++#endif
++
+     // Solid reports negative of charging and positive for discharging
+     auto chargeRate = new KSysGuard::SensorProperty("chargeRate", i18nc("@title", "Charging Rate"), 0, this);
+     chargeRate->setShortName(i18nc("@title", "Charging  Rate"));

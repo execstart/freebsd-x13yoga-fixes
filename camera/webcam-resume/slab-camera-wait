@@ -1,0 +1,20 @@
+#!/usr/local/bin/python3
+"""Wait (up to 20 s) until the RGB and IR cameras both answer; used before face unlock."""
+import fcntl, os, time
+
+def ready(n):
+    try:
+        fd = os.open(f"/dev/video{n}", os.O_RDWR | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        fcntl.ioctl(fd, 0x40685600, bytearray(104), True)  # VIDIOC_QUERYCAP
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+end = time.monotonic() + 20
+while not (ready(0) and ready(2)) and time.monotonic() < end:
+    time.sleep(0.5)

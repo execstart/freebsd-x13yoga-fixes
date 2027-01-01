@@ -1,0 +1,17 @@
+--- a/src/systemclipboard/waylandclipboard.cpp
++++ b/src/systemclipboard/waylandclipboard.cpp
+@@ -558,7 +558,14 @@
+             pfd[0].events = POLLIN;
+             int pollRet = poll(pfd, 1, -1);
+             if (pollRet < 0 && errno != EPIPE) {
++                const int pollErrno = errno;
+                 wl_display_cancel_read(m_display);
++                // A wait interrupted by a signal or by suspend is not a failure.
++                // Leaving the loop here would end clipboard handling for good.
++                if (pollErrno == EINTR || pollErrno == EAGAIN) {
++                    continue;
++                }
++                qWarning() << "KSystemClipboard: poll() failed:" << strerror(pollErrno);
+                 break;
+             } else {
+                 wl_display_read_events(m_display);

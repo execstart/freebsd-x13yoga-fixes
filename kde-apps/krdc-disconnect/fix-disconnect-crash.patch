@@ -1,0 +1,12 @@
+--- a/mainwindow.cpp
++++ b/mainwindow.cpp
+@@ -824,6 +824,9 @@
+     // Fullscreen teardown can resize the scroll area before the detached view is deleted.
+     disconnect(scrollArea, &RemoteViewScrollArea::resized, view, &RemoteView::scaleResize);
+     scrollArea->takeWidget();
++    // QScrollArea crashes when focus moves inside it while it has no widget,
++    // as when the error page's buttons close this tab.
++    scrollArea->setWidget(new QWidget);
+     view->deleteLater();
+ 
+     if (isFullScreen() && m_tabWidget->currentWidget() == tab) {

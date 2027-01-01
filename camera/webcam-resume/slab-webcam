@@ -1,0 +1,39 @@
+#!/bin/sh
+# Start the camera drivers of the X13 Yoga webcam. devd runs this on every USB attach,
+# which includes resume.
+# Usage: slab-webcam ugenX.Y
+PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+dev=${1:?usage: slab-webcam ugenX.Y}
+[ "${2:-}" = locked ] || exec lockf -s -t 30 /var/run/slab-webcam.lock "$0" "$dev" locked
+
+sleep 3 # let webcamd.conf finish its own attempts
+# Drivers left over from before suspend no longer work: end them, then start fresh.
+# This needs the cuse reference-leak fix (cuse_slab.ko); with the stock module a
+# killed webcamd can hang while exiting. Never kill -9.
+running() { pgrep -f "webcamd -i [0-9] .*-d $dev( |\$)"; }
+if pids=$(running); then
+	kldstat -q -n cuse_slab.ko || { logger -t slab-webcam "cuse fix not loaded, leaving old drivers"; exit 1; }
+	kill $pids
+	n=0
+	while running >/dev/null; do
+		n=$((n + 1)) # it waits for programs still holding the camera
+		[ $n -lt 40 ] || { logger -t slab-webcam "old webcamd still busy"; exit 1; }
+		sleep 0.5
+	done
+fi
+for try in 1 2 3; do
+	ok=yes
+	for i in 0 1; do
+		pgrep -f "webcamd -i $i .*-d $dev( |\$)" >/dev/null && continue
+		v=; [ $i = 1 ] && v="-v 2"
+		out=$(webcamd -i $i $v -B -U webcamd -G webcamd -d $dev </dev/null 2>&1) ||
+		    { ok=no; logger -t slab-webcam "camera $i, try $try: $out"; continue; }
+		# RGB must take video0/1 before the IR camera takes video2/3
+		w=0; while [ $i = 0 ] && [ ! -e /dev/video0 ] && [ $w -lt 20 ]; do sleep 0.5; w=$((w + 1)); done
+	done
+	sleep 3
+	[ -e /dev/video0 ] && [ -e /dev/video2 ] || ok=no
+	[ $ok = yes ] && { logger -t slab-webcam "cameras started on $dev"; exit 0; }
+	sleep 3
+done
+exit 1

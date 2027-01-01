@@ -1,0 +1,50 @@
+#!/bin/sh
+# PROVIDE: linsysfs_drm
+# REQUIRE: linux
+# BEFORE: LOGIN
+# KEYWORD: nojail
+#
+# FreeBSD's linsysfs lists the GPU as card0 only. Linux programs then cannot
+# identify the render node (renderD128) and draw on the CPU. This lays two small
+# tmpfs mounts over linsysfs that add the missing entries. "stop" removes them.
+
+. /etc/rc.subr
+
+name=linsysfs_drm
+rcvar=linsysfs_drm_enable
+start_cmd=linsysfs_drm_start
+stop_cmd=linsysfs_drm_stop
+
+sys=$(/sbin/sysctl -n compat.linux.emul_path 2>/dev/null)/sys
+chardir=$sys/dev/char
+
+mounted() { /sbin/mount -p | awk -v d="$1" '$2 == d && $3 == "tmpfs" { f = 1 } END { exit !f }'; }
+
+linsysfs_drm_start() {
+	mounted "$chardir" && return 0
+	[ -e "$chardir/226:0/device" ] || { echo "$name: no GPU in linsysfs, skipped"; return 0; }
+	if [ -e "$chardir/226:128" ]; then echo "$name: not needed"; return 0; fi
+	target=$(readlink "$chardir/226:0/device")
+	drm=$(realpath "$chardir/226:0/device")/drm
+	/sbin/mount -t tmpfs tmpfs "$chardir" || return 1
+	for minor in 0 128; do
+		node=card0
+		[ $minor = 128 ] && node=renderD128
+		mkdir "$chardir/226:$minor"
+		ln -s "$target" "$chardir/226:$minor/device"
+		printf 'MAJOR=226\nMINOR=%s\nDEVNAME=dri/%s\nDEVTYPE=dri_minor\n' $minor $node \
+		    >"$chardir/226:$minor/uevent"
+	done
+	/sbin/mount -t tmpfs tmpfs "$drm" && mkdir "$drm/card0" "$drm/renderD128"
+}
+
+linsysfs_drm_stop() {
+	mounted "$chardir" || return 0
+	drm=$(realpath "$chardir/226:0/device")/drm
+	mounted "$drm" && /sbin/umount "$drm"
+	/sbin/umount "$chardir"
+}
+
+load_rc_config $name
+: ${linsysfs_drm_enable:=NO}
+run_rc_command "$1"

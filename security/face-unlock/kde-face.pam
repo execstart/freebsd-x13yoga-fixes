@@ -1,0 +1,5 @@
+auth	optional	pam_exec.so /usr/local/libexec/slab-camera-wait
+auth	required	/usr/local/lib/security/pam_gaze.so
+account	include	system
+password	required	pam_deny.so
+session	include	system

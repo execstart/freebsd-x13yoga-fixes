@@ -1,0 +1,151 @@
+--- disks.h.orig	2026-12-27 19:30:52.872610000 +0700
++++ ksystemstats-6.8.4/plugins/disks/disks.h	2026-12-27 19:31:55.940521000 +0700
+@@ -9,6 +9,8 @@
+ 
+ #include <QObject>
+ #include <QElapsedTimer>
++#include <QHash>
++#include <QProcess>
+ 
+ #include "systemstats/SensorPlugin.h"
+ 
+@@ -16,8 +18,14 @@
+     class Device;
+     class StorageVolume;
+ }
++namespace KSysGuard {
++    class SensorProperty;
++}
+ 
+ class VolumeObject;
++namespace KSysGuard {
++    class SensorObject;
++}
+ 
+ class DisksPlugin : public KSysGuard::SensorPlugin
+ 
+@@ -41,6 +49,20 @@
+ 
+     QHash<QString, VolumeObject*> m_volumesByDevice;
+     QElapsedTimer m_elapsedTimer;
++#ifdef Q_OS_FREEBSD
++    // Solid does not list ZFS datasets, so pools are read through zfs(8).
++    struct ZfsPool {
++        KSysGuard::SensorObject *object;
++        KSysGuard::SensorProperty *total;
++        KSysGuard::SensorProperty *used;
++        KSysGuard::SensorProperty *free;
++    };
++    void startZfsQuery();
++    void readZfsPools();
++    void updateZfsPools();
++    QHash<QString, ZfsPool> m_zfsPools;
++    QProcess m_zfs;
++#endif
+ };
+ 
+ #endif
+--- disks.cpp.orig	2026-12-27 19:30:52.871397000 +0700
++++ ksystemstats-6.8.4/plugins/disks/disks.cpp	2026-12-27 19:31:55.940445000 +0700
+@@ -182,6 +182,12 @@
+             }
+         }
+     });
++#ifdef Q_OS_FREEBSD
++    // First run is synchronous so the pools exist before the "all disks" sensors are built.
++    connect(&m_zfs, &QProcess::finished, this, &DisksPlugin::readZfsPools);
++    startZfsQuery();
++    m_zfs.waitForFinished(3000);
++#endif
+     addAggregateSensors();
+ #ifdef Q_OS_FREEBSD
+     geom_stats_open();
+@@ -333,10 +339,88 @@
+         free->setMax(total->value().toULongLong());
+         used->setMax(total->value().toULongLong());
+     });
++}
++
++#ifdef Q_OS_FREEBSD
++void DisksPlugin::startZfsQuery()
++{
++    if (m_zfs.state() == QProcess::NotRunning) {
++        // -d 0: one line per pool (its root dataset), exact byte counts.
++        m_zfs.start(QStringLiteral("/sbin/zfs"), {"list", "-Hp", "-d", "0", "-o", "name,used,avail"});
++    }
++}
++
++void DisksPlugin::readZfsPools()
++{
++    if (m_zfs.exitStatus() != QProcess::NormalExit || m_zfs.exitCode() != 0) {
++        return;
++    }
++    const auto lines = m_zfs.readAllStandardOutput().split('\n');
++    for (const auto &line : lines) {
++        const auto fields = line.split('\t');
++        if (fields.size() != 3) {
++            continue;
++        }
++        const QString name = QString::fromUtf8(fields[0]);
++        const quint64 used = fields[1].toULongLong();
++        const quint64 free = fields[2].toULongLong();
++        if (!m_zfsPools.contains(name)) {
++            auto object = new KSysGuard::SensorObject(name, name, containers()[0]);
++            new KSysGuard::SensorProperty("name", i18nc("@title", "Name"), name, object);
++            ZfsPool pool{object,
++                         new KSysGuard::SensorProperty("total", i18nc("@title", "Total Space"), used + free, object),
++                         new KSysGuard::SensorProperty("used", i18nc("@title", "Used Space"), used, object),
++                         new KSysGuard::SensorProperty("free", i18nc("@title", "Free Space"), free, object)};
++            for (auto property : {pool.total, pool.used, pool.free}) {
++                property->setUnit(KSysGuard::UnitByte);
++                property->setVariantType(QVariant::ULongLong);
++            }
++            auto usedPercent = new KSysGuard::PercentageSensor(object, "usedPercent", i18nc("@title", "Percentage Used"));
++            usedPercent->setBaseSensor(pool.used);
++            auto freePercent = new KSysGuard::PercentageSensor(object, "freePercent", i18nc("@title", "Percentage Free"));
++            freePercent->setBaseSensor(pool.free);
++            m_zfsPools.insert(name, pool);
++        }
++        const ZfsPool &pool = m_zfsPools[name];
++        pool.used->setMax(used + free);
++        pool.free->setMax(used + free);
++        pool.total->setValue(used + free);
++        pool.used->setValue(used);
++        pool.free->setValue(free);
++    }
++
++    if (auto all = containers()[0]->object(QStringLiteral("all"))) {
++        quint64 capacity = 0;
++        for (const auto &pool : std::as_const(m_zfsPools)) {
++            capacity += pool.total->value().toULongLong();
++        }
++        for (auto volume : std::as_const(m_volumesByDevice)) {
++            auto total = volume->sensor(QStringLiteral("total"));
++            if (total && !volume->isRootDevice() && !volume->mountPoint.isEmpty()) {
++                capacity += total->value().toULongLong();
++            }
++        }
++        all->sensor(QStringLiteral("used"))->setMax(capacity);
++        all->sensor(QStringLiteral("free"))->setMax(capacity);
++    }
+ }
+ 
++void DisksPlugin::updateZfsPools()
++{
++    for (const auto &pool : std::as_const(m_zfsPools)) {
++        if (pool.object->isSubscribed()) {
++            startZfsQuery();
++            return;
++        }
++    }
++}
++#endif
++
+ void DisksPlugin::update()
+ {
++#ifdef Q_OS_FREEBSD
++    updateZfsPools();
++#endif
+     bool anySubscribed = false;
+     for (auto volume : m_volumesByDevice) {
+         if (volume->isSubscribed()) {

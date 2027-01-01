@@ -1,0 +1,91 @@
+--- freebsdbackend.cpp.orig	2026-12-27 19:35:19.083242000 +0700
++++ ksystemstats-6.8.4/plugins/memory/freebsdbackend.cpp	2026-12-27 19:53:22.717731000 +0700
+@@ -13,6 +13,8 @@
+ #include <fcntl.h>
+ #include <sys/types.h>
+ #include <sys/sysctl.h>
++
++#include <KLocalizedString>
+ #include <unistd.h>
+ 
+ #include "debug.h"
+@@ -63,6 +65,25 @@
+     m_buffer = bufferSensor;
+     m_sysctlSensors.push_back(bufferSensor);
+ 
++    const std::array<std::pair<QString, QString>, 5> breakdown = {{
++        {QStringLiteral("active"), i18nc("@title", "Active")},
++        {QStringLiteral("inactive"), i18nc("@title", "Inactive")},
++        {QStringLiteral("laundry"), i18nc("@title", "Laundry")},
++        {QStringLiteral("wired"), i18nc("@title", "Wired (without ZFS cache)")},
++        {QStringLiteral("arc"), i18nc("@title", "ZFS Cache (ARC)")},
++    }};
++    unsigned long long physicalBytes = 0;
++    readSysctl("hw.physmem", &physicalBytes);
++    for (std::size_t i = 0; i < breakdown.size(); ++i) {
++        auto property = new KSysGuard::SensorProperty(breakdown[i].first, m_physicalObject);
++        property->setName(breakdown[i].second);
++        property->setShortName(breakdown[i].second);
++        property->setUnit(KSysGuard::UnitByte);
++        property->setVariantType(QVariant::ULongLong);
++        property->setMax(physicalBytes);
++        m_breakdown[i] = property;
++    }
++
+     m_swapTotal = new KSysGuard::SensorProperty(QStringLiteral("total"), m_swapObject);
+     m_swapUsed = new KSysGuard::SensorProperty(QStringLiteral("used"), m_swapObject);
+     m_swapFree = new KSysGuard::SensorProperty(QStringLiteral("free"), m_swapObject);
+@@ -89,8 +110,30 @@
+         sysctlSensor->update();
+     }
+ 
+-    m_used->setValue(m_total->value().toULongLong() - m_free->value().toULongLong());
++    // Read the sysctls directly: the "total" and "free" sensors only refresh while
++    // something is watching them, so "used" was wrong on its own.
++    unsigned long long physicalBytes = 0;
++    uint32_t freePages = 0;
++    if (readSysctl("hw.physmem", &physicalBytes) && readSysctl("vm.stats.vm.v_free_count", &freePages)) {
++        m_used->setValue(physicalBytes - pagesToBytes(freePages));
++    }
+ 
++    uint32_t active = 0;
++    uint32_t inactive = 0;
++    uint32_t laundry = 0;
++    uint32_t wired = 0;
++    if (readSysctl("vm.stats.vm.v_active_count", &active) && readSysctl("vm.stats.vm.v_inactive_count", &inactive)
++        && readSysctl("vm.stats.vm.v_laundry_count", &laundry) && readSysctl("vm.stats.vm.v_wire_count", &wired)) {
++        uint64_t arc = 0; // stays 0 without ZFS
++        readSysctl("kstat.zfs.misc.arcstats.size", &arc);
++        const unsigned long long wiredBytes = pagesToBytes(wired);
++        m_breakdown[0]->setValue(pagesToBytes(active));
++        m_breakdown[1]->setValue(pagesToBytes(inactive));
++        m_breakdown[2]->setValue(pagesToBytes(laundry));
++        m_breakdown[3]->setValue(wiredBytes > arc ? wiredBytes - arc : 0ULL);
++        m_breakdown[4]->setValue(static_cast<unsigned long long>(arc));
++    }
++
+     uint32_t activePages = 0;
+     uint32_t inactivePages = 0;
+     if (readSysctl("vm.stats.vm.v_active_count", &activePages) && readSysctl("vm.stats.vm.v_inactive_count", &inactivePages)) {
+--- freebsdbackend.h.orig	2026-12-27 19:53:22.703990000 +0700
++++ ksystemstats-6.8.4/plugins/memory/freebsdbackend.h	2026-12-27 19:53:22.717497000 +0700
+@@ -10,7 +10,10 @@
+ #include "backend.h"
+ 
+ #include <QList>
++#include <array>
+ 
++#include <QList>
++
+ #include <kvm.h> // can't forward declare typedefed kvm_t
+ 
+ namespace KSysGuard
+@@ -23,6 +26,8 @@
+     FreeBsdMemoryBackend(KSysGuard::SensorContainer *container);
+     void update() override;
+ private:
++    // Where physical memory is: active, inactive, laundry, wired (without ARC), ZFS ARC.
++    std::array<KSysGuard::SensorProperty *, 5> m_breakdown = {};
+     void makeSensors() override;
+     unsigned long long pagesToBytes(uint32_t pages);
+ 
