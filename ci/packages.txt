@@ -45,7 +45,9 @@ kf6-kwindowsystem
 kf6-kxmlgui
 kf6-solid
 kf6-syntax-highlighting
+kio-extras
 krb5
+krdc
 libGLU
 libICE
 libSM
@@ -90,6 +92,7 @@ openjph
 pango
 pkgconf
 plasma-wayland-protocols
+plasma6-ksystemstats
 plasma6-libkscreen
 plasma6-libksysguard
 plasma6-plasma-activities
