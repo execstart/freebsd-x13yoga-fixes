@@ -1,0 +1,19 @@
+#!/bin/sh
+# PROVIDE: yoga_sensors
+# REQUIRE: dbus kld
+# KEYWORD: shutdown
+# Screen orientation for auto-rotation (D-Bus net.hadess.SensorProxy).
+
+. /etc/rc.subr
+
+name=yoga_sensors
+rcvar=yoga_sensors_enable
+load_rc_config $name
+: ${yoga_sensors_enable:=NO}
+
+pidfile="/var/run/yoga_sensors.pid"
+command="/usr/sbin/daemon"
+command_args="-f -r -R 10 -P ${pidfile} -S -T yoga_sensors /usr/local/bin/python3 -I -B /usr/local/libexec/yoga-sensors/sensor-proxy.py"
+procname="/usr/sbin/daemon"
+
+run_rc_command "$1"

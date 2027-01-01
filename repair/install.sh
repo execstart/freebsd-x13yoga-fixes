@@ -4,7 +4,7 @@
 #   ./repair/install.sh --remove FIX...   stop repairing these
 # Fixes: krdc kguiaddons ksystemstats kio-nfs root-helper-lang keyboard
 #        face-unlock camera-fix tablet-mode wifi-suspend hdmi-hotplug
-#        screen-off-sleep webcam-sleep headphone-jack
+#        screen-off-sleep webcam-sleep headphone-jack auto-rotation
 # face-unlock needs security/face-unlock/fetch.sh run first.
 # hdmi-hotplug needs LIBUDEV=/path/to/patched/libudev.so.0.0.0 the first time.
 # headphone-jack: SPEAKER_SINK=name uses your own speaker filter sink.
@@ -36,7 +36,7 @@ else
 fi
 
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/patches" "$T/src" "$T/webcam" "$T/screen" "$T/udev" "$T/wifi" "$T/jack"
+mkdir -p "$T/patches" "$T/src" "$T/webcam" "$T/screen" "$T/udev" "$T/wifi" "$T/jack" "$T/sensors"
 tree() { mkdir -p "$2"; tar -C "$1" --exclude ./target --exclude .git --exclude '*.o' -cf - . | tar -C "$2" -xf -; }
 list=
 for f in $want; do
@@ -58,6 +58,7 @@ for f in $want; do
 	tablet-mode)
 		mkdir -p "$T/src/yogatablet"
 		cp "$R/input/tablet-mode/yogatablet.c" "$R/input/tablet-mode/Makefile" "$T/src/yogatablet/" ;;
+	auto-rotation) for n in ish.py hidparse.py sensor-proxy.py net.hadess.SensorProxy.conf yoga_sensors.rc; do cp "$R/input/auto-rotation/$n" "$T/sensors/"; done ;;
 	wifi-suspend) cp "$R/network/wifi-suspend/iwlwifi_fix" "$T/wifi/" ;;
 	hdmi-hotplug)
 		u=${LIBUDEV:-$S/udev/libudev.so.0.0.0}
@@ -85,7 +86,7 @@ $as mkdir -p "$D/usr/local/etc/rc.d" "$D/usr/local/sbin"
 $as install -m 644 "$T/conf" "$C"
 rm "$T/conf"
 $as rm -rf "$S"; $as mkdir -p "$S"
-$as cp -R "$T/patches" "$T/src" "$T/webcam" "$T/screen" "$T/udev" "$T/wifi" "$T/jack" "$S/"
+$as cp -R "$T/patches" "$T/src" "$T/webcam" "$T/screen" "$T/udev" "$T/wifi" "$T/jack" "$T/sensors" "$S/"
 $as chmod -R go+rX,go-w "$S"
 $as install -m 555 "$R/repair/slab-repair" "$D/usr/local/sbin/slab-repair"
 $as install -m 555 "$R/repair/slab_repair.rc" "$D/usr/local/etc/rc.d/slab_repair"

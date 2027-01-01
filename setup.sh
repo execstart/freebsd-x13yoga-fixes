@@ -11,7 +11,7 @@ R=$(cd "$(dirname "$0")" && pwd)
 W=${SETUP_SRC:-$HOME/Projects}   # where other repositories are cloned and built
 DRY=
 ITEMS="packages system boot dotfiles theme gestures gesture-reload microphone headphone-jack
-tablet-mode keyboard webcam wifi-suspend screen-off hdmi face-unlock
+tablet-mode auto-rotation keyboard webcam wifi-suspend screen-off hdmi face-unlock
 krdc clipboard nfs system-monitor root-helper-lang linux-gpu"
 
 run() { echo "+ $*"; [ -n "$DRY" ] || "$@"; }
@@ -194,6 +194,23 @@ undo_tablet_mode() {
 	run doas sysrc kld_list-=yogatablet
 	run doas rm -f /boot/modules/yogatablet.ko
 	echo "Reboot to unload it."
+}
+check_auto_rotation() { [ -f /usr/local/etc/rc.d/yoga_sensors ] && [ -f /usr/local/libexec/yoga-sensors/sensor-proxy.py ]; }
+install_auto_rotation() {
+	check_tablet_mode || [ -n "$DRY" ] || die "install tablet-mode first"
+	v=$(python3 -I -c 'import sys; print("%d%d" % sys.version_info[:2])')
+	run doas pkg install -y "py$v-pygobject"
+	repair_add auto-rotation
+	run doas sysrc yoga_sensors_enable=YES
+	run doas service yoga_sensors start
+	[ -n "$DRY" ] || [ -e /dev/ish0 ] || echo "An older tablet driver is loaded. Reboot to start auto-rotation."
+}
+undo_auto_rotation() {
+	repair_del auto-rotation
+	run doas service yoga_sensors onestop || true
+	run doas sysrc -x yoga_sensors_enable
+	run doas rm -rf /usr/local/libexec/yoga-sensors
+	run doas rm -f /usr/local/etc/rc.d/yoga_sensors /usr/local/etc/dbus-1/system.d/net.hadess.SensorProxy.conf
 }
 KB=$R/input/on-screen-keyboard
 check_keyboard() { [ -x "$HOME/.local/bin/wvkbd-kde" ] && [ -f "$HOME/.config/autostart/tablet-keyboard.desktop" ]; }

@@ -3,13 +3,21 @@
  *
  * The embedded controller only tracks the hinge once the host has completed
  * the reset handshake with the Intel Integrated Sensor Hub. This driver does
- * that handshake (polled, no interrupts, no DMA buffers, no HID), then reads
- * the posture from the ThinkPad HKEY.GMMS method and reports SW_TABLET_MODE.
+ * that handshake (polled, no interrupts, no DMA buffers), then reads the
+ * posture from the ThinkPad HKEY.GMMS method and reports SW_TABLET_MODE.
+ *
+ * /dev/ish0 (root only, one user at a time) passes sensor hub messages to and
+ * from a program, which does everything else: each write is one ISHTP packet
+ * with its 4-byte header, each read returns one. Opening it restarts the
+ * conversation with the firmware; after a suspend reads fail with EIO and the
+ * program has to open it again.
  * Register layout as used by the Linux intel-ish-hid driver.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
+#include <sys/conf.h>
+#include <sys/fcntl.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -19,6 +27,7 @@
 #include <sys/rman.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
+#include <sys/uio.h>
 
 #include <machine/bus.h>
 #include <machine/resource.h>
@@ -45,9 +54,18 @@
 #define	PIMR_INT_EN		(1u << 0)
 #define	PIMR_BUSYCLEAR		(1u << 8)
 
+#define	PROTO_ISHTP		1
 #define	PROTO_MNG		3
 #define	MNG_RESET_NOTIFY	3
 #define	MNG_RESET_NOTIFY_ACK	4
+
+#define	MSG_MAX			128	/* size of the message registers */
+#define	RING			32
+
+struct ishmsg {
+	uint32_t	len;
+	uint32_t	data[MSG_MAX / 4];
+};
 
 struct yogatablet_softc {
 	device_t	dev;
@@ -59,7 +77,13 @@ struct yogatablet_softc {
 	struct evdev_dev *evdev;
 	ACPI_HANDLE	hkey;
 	int		messages;
-	int		ticks_to_posture;
+	int		posture_ticks;	/* when it was last read */
+	struct cdev	*cdev;
+	bool		open;
+	bool		stale;		/* suspended since it was opened */
+	bool		dying;
+	u_int		head, count;
+	struct ishmsg	ring[RING];
 	int		posture;	/* GMMS low byte */
 	int		tablet;
 };
@@ -86,34 +110,53 @@ yogatablet_send(struct yogatablet_softc *sc, uint32_t cmd, uint32_t payload)
 	(void)RD(sc, ISH_FWSTS);
 }
 
-static void
+/* Take one message from the firmware.  Returns false if there was none. */
+static bool
 yogatablet_service(struct yogatablet_softc *sc)
 {
-	uint32_t db, cmd, proto, data;
+	struct ishmsg *m;
+	uint32_t db, cmd, proto, len, data;
+	u_int i;
 
+	mtx_assert(&sc->mtx, MA_OWNED);
 	db = RD(sc, ISH_ISH2HOST_DRBL);
-	if (db != 0xffffffff && (db & DRBL_BUSY)) {
-		proto = (db >> 10) & 0xf;
-		cmd = (db >> 16) & 0xf;
+	if (db == 0xffffffff || (db & DRBL_BUSY) == 0)
+		return (false);
+	proto = (db >> 10) & 0xf;
+	cmd = (db >> 16) & 0xf;
+	len = db & 0x3ff;
+	if (proto == PROTO_ISHTP && sc->open && !sc->stale) {
+		if (sc->count == RING)
+			return (false);	/* the firmware waits for us */
+		if (len >= 4 && len <= MSG_MAX) {
+			m = &sc->ring[(sc->head + sc->count) % RING];
+			m->len = len;
+			for (i = 0; i < howmany(len, 4); i++)
+				m->data[i] = RD(sc, ISH_ISH2HOST_MSG + i * 4);
+			sc->count++;
+			wakeup(&sc->ring);
+		}
+	} else if (proto == PROTO_MNG) {
 		data = RD(sc, ISH_ISH2HOST_MSG);
 		if (sc->messages++ < 20)
 			device_printf(sc->dev,
 			    "from firmware: doorbell %#x data %#x fwsts %#x\n",
 			    db, data, RD(sc, ISH_FWSTS));
-		if (proto == PROTO_MNG && cmd == MNG_RESET_NOTIFY) {
+		if (cmd == MNG_RESET_NOTIFY) {
 			WR(sc, ISH_HOST_COMM,
 			    RD(sc, ISH_HOST_COMM) | HOST_READY);
 			yogatablet_send(sc, MNG_RESET_NOTIFY_ACK, data & 0xffff);
 		}
-		WR(sc, ISH_ISH2HOST_DRBL, 0);
-		(void)RD(sc, ISH_FWSTS);
 	}
+	WR(sc, ISH_ISH2HOST_DRBL, 0);
+	(void)RD(sc, ISH_FWSTS);
+	return (true);
 }
 
 static void
 yogatablet_handshake(struct yogatablet_softc *sc)
 {
-	mtx_lock(&sc->mtx);
+	mtx_assert(&sc->mtx, MA_OWNED);
 	/* We poll, so keep the host interrupt off. */
 	WR(sc, ISH_PIMR, RD(sc, ISH_PIMR) & ~(PIMR_INT_EN | PIMR_BUSYCLEAR));
 	WR(sc, ISH_HOST_COMM, RD(sc, ISH_HOST_COMM) | HOST_READY);
@@ -121,7 +164,6 @@ yogatablet_handshake(struct yogatablet_softc *sc)
 	WR(sc, ISH_ISH2HOST_DRBL, 0);
 	(void)RD(sc, ISH_FWSTS);
 	yogatablet_send(sc, MNG_RESET_NOTIFY, 1);
-	mtx_unlock(&sc->mtx);
 }
 
 /* Returns the GMMS posture code, or -1.  May sleep. */
@@ -144,15 +186,17 @@ static void
 yogatablet_task(void *arg, int pending __unused)
 {
 	struct yogatablet_softc *sc = arg;
-	int posture, tablet;
+	int i, posture, tablet;
+	bool open;
 
 	mtx_lock(&sc->mtx);
-	yogatablet_service(sc);
+	for (i = 0; i < 8 && yogatablet_service(sc); i++)
+		;
+	open = sc->open;
 	mtx_unlock(&sc->mtx);
 
-	/* Every 100 ms for the firmware, every 500 ms for the posture. */
-	if (--sc->ticks_to_posture <= 0) {
-		sc->ticks_to_posture = 5;
+	if (ticks - sc->posture_ticks >= hz / 2) {
+		sc->posture_ticks = ticks;
 		posture = yogatablet_read_posture(sc);
 		/* 1 laptop; 3 tablet; 4 and 5 stand or tent. */
 		if (posture >= 1 && posture <= 5) {
@@ -167,8 +211,122 @@ yogatablet_task(void *arg, int pending __unused)
 			mtx_unlock(&sc->mtx);
 		}
 	}
-	taskqueue_enqueue_timeout(sc->tq, &sc->task, MAX(hz / 10, 1));
+	/* The firmware is polled every 100 ms, or 10 ms while in use. */
+	taskqueue_enqueue_timeout(sc->tq, &sc->task,
+	    MAX(hz / (open ? 100 : 10), 1));
 }
+
+static int
+ish_open(struct cdev *cdev, int flags, int type __unused, struct thread *td __unused)
+{
+	struct yogatablet_softc *sc = cdev->si_drv1;
+
+	if ((flags & (FREAD | FWRITE)) != (FREAD | FWRITE))
+		return (EINVAL);
+	mtx_lock(&sc->mtx);
+	if (sc->open || sc->dying) {
+		mtx_unlock(&sc->mtx);
+		return (EBUSY);
+	}
+	sc->open = true;
+	sc->stale = false;
+	sc->head = sc->count = 0;
+	yogatablet_handshake(sc);	/* forget earlier conversations */
+	mtx_unlock(&sc->mtx);
+	return (0);
+}
+
+static int
+ish_close(struct cdev *cdev, int flags __unused, int type __unused,
+    struct thread *td __unused)
+{
+	struct yogatablet_softc *sc = cdev->si_drv1;
+
+	mtx_lock(&sc->mtx);
+	sc->open = false;
+	sc->count = 0;
+	if (!sc->dying)
+		yogatablet_handshake(sc);	/* ends any sensor reporting */
+	mtx_unlock(&sc->mtx);
+	return (0);
+}
+
+/* One packet per read.  EAGAIN after a second without one. */
+static int
+ish_read(struct cdev *cdev, struct uio *uio, int flags __unused)
+{
+	struct yogatablet_softc *sc = cdev->si_drv1;
+	struct ishmsg m;
+	int error;
+
+	mtx_lock(&sc->mtx);
+	while (sc->count == 0) {
+		if (sc->stale || sc->dying) {
+			mtx_unlock(&sc->mtx);
+			return (EIO);
+		}
+		error = mtx_sleep(&sc->ring, &sc->mtx, PCATCH, "ishrd", hz);
+		if (error != 0 && sc->count == 0) {
+			mtx_unlock(&sc->mtx);
+			return (error == EWOULDBLOCK ? EAGAIN : error);
+		}
+	}
+	m = sc->ring[sc->head];
+	sc->head = (sc->head + 1) % RING;
+	sc->count--;
+	mtx_unlock(&sc->mtx);
+	if (uio->uio_resid < m.len)
+		return (EMSGSIZE);
+	return (uiomove(m.data, m.len, uio));
+}
+
+static int
+ish_write(struct cdev *cdev, struct uio *uio, int flags __unused)
+{
+	struct yogatablet_softc *sc = cdev->si_drv1;
+	uint32_t data[MSG_MAX / 4];
+	size_t len = uio->uio_resid;
+	int error, i;
+
+	if (len < 4 || len > MSG_MAX)
+		return (EMSGSIZE);
+	memset(data, 0, sizeof(data));
+	error = uiomove(data, len, uio);
+	if (error != 0)
+		return (error);
+	mtx_lock(&sc->mtx);
+	for (i = 0; RD(sc, ISH_HOST2ISH_DRBL) & DRBL_BUSY; i++) {
+		if (sc->stale || sc->dying || i == 200) {
+			mtx_unlock(&sc->mtx);
+			return (i == 200 ? EBUSY : EIO);
+		}
+		error = mtx_sleep(&sc->open, &sc->mtx, PCATCH, "ishwr",
+		    MAX(hz / 200, 1));
+		if (error != 0 && error != EWOULDBLOCK) {
+			mtx_unlock(&sc->mtx);
+			return (error == ERESTART ? EINTR : error);
+		}
+	}
+	if (sc->stale || sc->dying) {
+		mtx_unlock(&sc->mtx);
+		return (EIO);
+	}
+	for (i = 0; i < howmany(len, 4); i++)
+		WR(sc, ISH_HOST2ISH_MSG + i * 4, data[i]);
+	WR(sc, ISH_HOST2ISH_DRBL, DRBL_BUSY | (PROTO_ISHTP << 10) | len);
+	(void)RD(sc, ISH_FWSTS);
+	mtx_unlock(&sc->mtx);
+	return (0);
+}
+
+static struct cdevsw ish_cdevsw = {
+	.d_version =	D_VERSION,
+	.d_name =	"ish",
+	.d_open =	ish_open,
+	.d_close =	ish_close,
+	.d_read =	ish_read,
+	.d_write =	ish_write,
+};
 
 static int
 yogatablet_probe(device_t dev)
@@ -185,6 +343,7 @@ yogatablet_attach(device_t dev)
 	struct yogatablet_softc *sc = device_get_softc(dev);
 	struct sysctl_ctx_list *ctx;
 	struct sysctl_oid_list *list;
+	struct make_dev_args args;
 
 	sc->dev = dev;
 	sc->rid = PCIR_BAR(0);
@@ -227,7 +386,10 @@ yogatablet_attach(device_t dev)
 		return (ENXIO);
 	}
 
+	mtx_lock(&sc->mtx);
 	yogatablet_handshake(sc);
+	mtx_unlock(&sc->mtx);
+	sc->posture_ticks = ticks;
 	sc->tq = taskqueue_create("yogatablet", M_WAITOK,
 	    taskqueue_thread_enqueue, &sc->tq);
 	taskqueue_start_threads(&sc->tq, 1, PWAIT, "yogatablet");
@@ -242,6 +404,19 @@ yogatablet_attach(device_t dev)
 	    &sc->posture, 0, "1 laptop, 3 tablet, 4/5 stand or tent");
 	SYSCTL_ADD_INT(ctx, list, OID_AUTO, "tablet", CTLFLAG_RD,
 	    &sc->tablet, 0, "reported SW_TABLET_MODE");
+
+	make_dev_args_init(&args);
+	args.mda_flags = MAKEDEV_CHECKNAME | MAKEDEV_WAITOK;
+	args.mda_devsw = &ish_cdevsw;
+	args.mda_uid = UID_ROOT;
+	args.mda_gid = GID_WHEEL;
+	args.mda_mode = 0600;
+	args.mda_si_drv1 = sc;
+	/* Tablet mode works without it. */
+	if (make_dev_s(&args, &sc->cdev, "ish%d", device_get_unit(dev)) != 0) {
+		sc->cdev = NULL;
+		device_printf(dev, "no device node, sensors unavailable\n");
+	}
 	return (0);
 }
 
@@ -250,6 +425,15 @@ yogatablet_detach(device_t dev)
 {
 	struct yogatablet_softc *sc = device_get_softc(dev);
 
+	mtx_lock(&sc->mtx);
+	if (sc->open) {
+		mtx_unlock(&sc->mtx);
+		return (EBUSY);
+	}
+	sc->dying = true;
+	mtx_unlock(&sc->mtx);
+	if (sc->cdev != NULL)
+		destroy_dev(sc->cdev);
 	while (taskqueue_cancel_timeout(sc->tq, &sc->task, NULL) != 0)
 		taskqueue_drain_timeout(sc->tq, &sc->task);
 	taskqueue_free(sc->tq);
@@ -271,6 +455,11 @@ yogatablet_suspend(device_t dev)
 
 	while (taskqueue_cancel_timeout(sc->tq, &sc->task, NULL) != 0)
 		taskqueue_drain_timeout(sc->tq, &sc->task);
+	mtx_lock(&sc->mtx);
+	sc->stale = true;
+	sc->count = 0;
+	wakeup(&sc->ring);
+	mtx_unlock(&sc->mtx);
 	return (0);
 }
 
@@ -279,8 +468,10 @@ yogatablet_resume(device_t dev)
 {
 	struct yogatablet_softc *sc = device_get_softc(dev);
 
+	mtx_lock(&sc->mtx);
 	sc->messages = 0;
 	yogatablet_handshake(sc);
+	mtx_unlock(&sc->mtx);
 	taskqueue_enqueue_timeout(sc->tq, &sc->task, 1);
 	return (0);
 }

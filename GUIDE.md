@@ -61,7 +61,8 @@ goes wrong, pick your old boot environment; `/boot` is part of it.
 | Problem | Command | Check | Notes |
 |---|---|---|---|
 | Internal microphone is silent | `./setup.sh install microphone` | record something | Loads nothing until you start it. A fault can hang the machine |
-| Fold into tablet does nothing | `./setup.sh install tablet-mode` | `sysctl dev.yogatablet.0.tablet` while folded shows 1 | No auto-rotate |
+| Fold into tablet does nothing | `./setup.sh install tablet-mode` | `sysctl dev.yogatablet.0.tablet` while folded shows 1 | |
+| Screen does not turn with the tablet | `./setup.sh install auto-rotation` | fold and turn it | Needs `tablet-mode`. Reboot first if that was installed before auto-rotation existed |
 | No keyboard in tablet mode | `./setup.sh install keyboard` | fold, tap a text field | Log out and in |
 | Webcam dead after sleep, sleep hangs | `./setup.sh install webcam` | sleep, then open a camera app | Reboot afterwards |
 

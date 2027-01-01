@@ -15,6 +15,7 @@ Patches are tied to the versions named; check them before using on others.
 | `display/hdmi-hotplug` | External monitor not detected |
 | `display/screen-off-on-suspend` | Screen stays on while suspending |
 | `input/tablet-mode` | Tablet mode |
+| `input/auto-rotation` | Screen does not rotate in tablet mode |
 | `input/on-screen-keyboard` | Keyboard for tablet mode |
 | `input/gesture-reload` | Touchpad gestures dead after login |
 | `kde-apps/clipboard-after-resume` | Clipboard stops after suspend |

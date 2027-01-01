@@ -149,7 +149,28 @@ def jack_switch():
     return result
 
 
-QUICK = {"headphone-jack": jack_switch, "wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
+def auto_rotation():
+    """Orientation service for auto-rotation in tablet mode."""
+    result, lib = "ok", "/usr/local/libexec/yoga-sensors/"
+    for name, target, mode in (("ish.py", lib + "ish.py", 0o444), ("hidparse.py", lib + "hidparse.py", 0o444),
+                               ("sensor-proxy.py", lib + "sensor-proxy.py", 0o555),
+                               ("net.hadess.SensorProxy.conf", "/usr/local/etc/dbus-1/system.d/net.hadess.SensorProxy.conf", 0o444),
+                               ("yoga_sensors.rc", "/usr/local/etc/rc.d/yoga_sensors", 0o555)):
+        want, t = (SHARE / "sensors" / name).read_bytes(), Path(target)
+        if t.exists() and t.read_bytes() == want:
+            continue
+        result = "repaired"
+        if not DRY:
+            t.parent.mkdir(parents=True, exist_ok=True)
+            t.unlink(missing_ok=True)
+            t.write_bytes(want)
+            t.chmod(mode)
+    if sh("/usr/local/bin/python3", "-I", "-c", "from gi.repository import Gio").returncode:
+        return "python3 has no PyGObject; install the pygobject package"
+    return result
+
+
+QUICK = {"auto-rotation": auto_rotation, "headphone-jack": jack_switch, "wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
          "webcam-sleep": webcam_sleep, "root-helper-lang": root_helper_lang}
 QUICK = {k: v for k, v in QUICK.items() if k in CONF["fixes"]}
 

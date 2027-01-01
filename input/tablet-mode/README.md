@@ -2,7 +2,8 @@
 
 The embedded controller only tracks the hinge after the host has done a reset
 handshake with the Intel sensor hub (8086:a0fc). This module does that and
-reports `SW_TABLET_MODE`. Auto-rotate is not supported.
+reports `SW_TABLET_MODE`. It also passes sensor hub messages through `/dev/ish0`
+(root only), which `../auto-rotation` uses.
 
 Needs FreeBSD sources. Build: `make`. Install:
 
