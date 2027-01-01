@@ -1,0 +1,54 @@
+name: prebuilt
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ci/**"
+      - ".github/workflows/prebuilt.yml"
+      - "input/tablet-mode/**"
+      - "input/on-screen-keyboard/src/**"
+      - "camera/cuse-leak/**"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45  # v1
+        with:
+          release: "15.1"
+          usesh: true
+          prepare: |
+            pkg install -y git gmake pkgconf wayland wayland-protocols libxkbcommon pango cairo libepoll-shim
+            git clone -q --depth 1 --filter=blob:none --sparse -b releng/15.1 https://git.freebsd.org/src.git /usr/src
+            git -C /usr/src sparse-checkout set sys
+          run: |
+            git config --global --add safe.directory "$GITHUB_WORKSPACE"
+            ./ci/build.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt
+          path: out/
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prebuilt
+          path: out
+      - name: Publish under the "prebuilt" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view prebuilt >/dev/null 2>&1 ||
+            gh release create prebuilt --target "$GITHUB_SHA" --title "Prebuilt files" \
+              --notes "Built by GitHub Actions. setup.sh downloads these when the kernel version matches."
+          gh release upload prebuilt out/* --clobber

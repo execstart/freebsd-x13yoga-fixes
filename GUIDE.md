@@ -16,6 +16,14 @@ Use `-n` first and read what it will do.
 **What "tested" means here:** the fixes work on the original laptop. This
 guide and `setup.sh` have **not** been run on a fresh installation.
 
+## Ready-made files
+
+For the microphone, tablet mode, webcam and keyboard, `setup.sh` first tries
+files built by GitHub Actions (the `prebuilt` release) and compiles only if none
+match your kernel. The checksum catches a broken download, not a tampered
+release. To compile yourself: `NO_PREBUILT=1 ./setup.sh install NAME`.
+Kernel sources are still needed, because drivers are rebuilt after upgrades.
+
 ## 0. Before you start
 
 - A working Plasma Wayland session, your user in group `wheel`, and `doas`

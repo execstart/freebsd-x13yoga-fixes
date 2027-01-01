@@ -32,6 +32,34 @@ restore() {
 	elif [ -e "$B$1.none" ]; then run ${2:-} rm -f "$1"; run rm -f "$B$1.none"
 	fi
 }
+# Ready-made files from the GitHub release, used when the kernel version matches.
+# NO_PREBUILT=1 compiles instead.
+URL=${PREBUILT_URL:-https://github.com/execstart/freebsd-x13yoga-fixes/releases/download/prebuilt}
+PB=
+prebuilt() { # file: sets PB to a folder holding it, or fails
+	[ -z "${NO_PREBUILT:-}" ] || return 1
+	if [ -n "$DRY" ]; then echo "+ use $1 from $URL if the kernel matches, else compile"; return 1; fi
+	if [ -z "$PB" ]; then
+		d=$(mktemp -d); n=prebuilt-$(uname -K)-$(uname -p).tar.gz
+		if fetch -q -o "$d/$n" "$URL/$n" && fetch -q -o "$d/sum" "$URL/$n.sha256" &&
+		    [ "$(sha256 -q "$d/$n")" = "$(cat "$d/sum")" ] && tar -C "$d" -xzf "$d/$n" &&
+		    grep -qx "kernel=$(uname -K)" "$d/MANIFEST"; then
+			PB=$d
+		else
+			rm -rf "$d"; echo "no ready-made files for this kernel, compiling"; return 1
+		fi
+	fi
+	[ -f "$PB/$1" ]
+}
+trap '[ -z "$PB" ] || rm -rf "$PB"' EXIT
+# install a ready-made kernel module and tell slab-repair it is there
+module_add() { # fix module
+	run sh "$R/repair/install.sh" "$1" # first: it stops here if it must not go on
+	run doas install -m 555 "$PB/$2" "/boot/modules/$2"
+	run doas kldxref /boot/modules
+	run doas slab-repair seed "$1"
+	run doas slab-repair
+}
 repair_add() { run sh "$R/repair/install.sh" "$@"; run doas slab-repair; }
 repaired() { grep -qs "\"$1\"" /usr/local/etc/slab-repair.conf /var/db/slab-repair/state.json; }
 repair_del() { run sh "$R/repair/install.sh" --remove "$@"; }
@@ -144,7 +172,11 @@ MIC=$W/snd_sof-tigerlake
 check_microphone() { [ -f /boot/modules/snd_hda_dsp.ko ]; }
 install_microphone() {
 	[ -d "$MIC" ] || run git clone -b tigerlake https://github.com/execstart/nextbsd-kernel-extensions-audio "$MIC"
-	run doas sh "$MIC/snd_hda_dsp/install.sh"
+	if prebuilt snd_hda_dsp.ko && grep -q PREBUILT "$MIC/snd_hda_dsp/install.sh"; then
+		run doas env "PREBUILT=$PB/snd_hda_dsp.ko" sh "$MIC/snd_hda_dsp/install.sh"
+	else
+		run doas sh "$MIC/snd_hda_dsp/install.sh"
+	fi
 	echo "Not loaded yet. Close audio programs, then: doas service snd_hda_dsp onestart"
 	echo "If it works: doas sysrc snd_hda_dsp_enable=YES"
 }
@@ -160,7 +192,7 @@ undo_headphone_jack() {
 }
 check_tablet_mode() { [ -f /boot/modules/yogatablet.ko ]; }
 install_tablet_mode() {
-	repair_add tablet-mode
+	if prebuilt yogatablet.ko; then module_add tablet-mode yogatablet.ko; else repair_add tablet-mode; fi
 	case " $(sysrc -n kld_list 2>/dev/null) " in *" yogatablet "*) ;; *) run doas sysrc kld_list+=yogatablet ;; esac
 	run doas kldload -n yogatablet
 }
@@ -173,7 +205,16 @@ undo_tablet_mode() {
 KB=$R/input/on-screen-keyboard
 check_keyboard() { [ -x "$HOME/.local/bin/wvkbd-kde" ] && [ -f "$HOME/.config/autostart/tablet-keyboard.desktop" ]; }
 install_keyboard() {
-	repair_add keyboard
+	if prebuilt wvkbd-deskintl && ! ldd "$PB/wvkbd-deskintl" | grep -q 'not found'; then
+		run sh "$R/repair/install.sh" keyboard
+		run mkdir -p "$HOME/.local/bin"
+		run install -m 755 "$PB/wvkbd-deskintl" "$HOME/.local/bin/wvkbd-kde"
+		run install -m 755 "$PB/wvkbd-deskintl" "$HOME/.local/bin/wvkbd-handle"
+		run doas slab-repair seed keyboard
+		run doas slab-repair
+	else
+		repair_add keyboard
+	fi
 	place "$KB/tablet-keyboard.sh" "$HOME/.local/bin/tablet-keyboard.sh" 755
 	place "$KB/src/slab-osk" "$HOME/.local/bin/slab-osk" 755
 	place "$KB/tablet-keyboard.desktop" "$HOME/.config/autostart/tablet-keyboard.desktop" 644
@@ -187,7 +228,13 @@ check_webcam() { [ -f /usr/local/etc/devd/webcam-ir.conf ] && [ -f /boot/modules
 install_webcam() {
 	run doas mkdir -p /usr/local/libexec
 	run doas sysrc webcamd_enable=YES
-	repair_add camera-fix webcam-sleep
+	if prebuilt cuse_slab.ko; then
+		module_add camera-fix cuse_slab.ko
+		run doas sysrc -f /boot/loader.conf cuse_slab_load=YES
+		repair_add webcam-sleep
+	else
+		repair_add camera-fix webcam-sleep
+	fi
 	echo "Reboot to switch to the fixed cuse module."
 }
 undo_webcam() {

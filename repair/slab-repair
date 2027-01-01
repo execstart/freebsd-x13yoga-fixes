@@ -6,7 +6,7 @@
   slab-repair build      compiled fixes only
   slab-repair status     show what is in place, change nothing
   slab-repair test-build [ITEM...]   build without installing anything
-  slab-repair seed       record the fixes installed right now as good
+  slab-repair seed [ITEM...]   record the fixes installed right now as good
   --retry                also retry builds that failed for this same version
 Patches and sources are root-owned copies in /usr/local/share/slab-repair.
 Only the fixes listed in /usr/local/etc/slab-repair.conf are applied.
@@ -382,7 +382,7 @@ def main():
     fcntl.flock(lock, fcntl.LOCK_EX)
     fixed, failed = [], []
     if action == "seed":
-        for name in ITEMS:
+        for name in [n for n in (names or ITEMS) if n in ITEMS]:
             if all(version(p) for p in ITEMS[name]["deps"]) and all(Path(f).exists() for f in targets_of(ITEMS[name]).values()):
                 record(name)
                 print("recorded", name)
