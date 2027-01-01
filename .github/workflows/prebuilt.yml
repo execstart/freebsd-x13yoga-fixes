@@ -39,7 +39,7 @@ jobs:
             GITHUB_WORKSPACE="$GITHUB_WORKSPACE" sh /tmp/ci.sh >/tmp/ci.log 2>&1 || rc=$?
             cat /tmp/ci.log
             if [ $rc != 0 ]; then
-              msg=$(tail -n 40 /tmp/ci.log | cut -c1-300 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
+              msg=$(tail -n 18 /tmp/ci.log | cut -c1-160 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
               echo "::error title=build failed (exit $rc)::$msg"
               exit $rc
             fi
