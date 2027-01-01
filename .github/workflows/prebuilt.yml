@@ -22,13 +22,27 @@ jobs:
         with:
           release: "15.1"
           usesh: true
-          prepare: |
+          # One script, so that any failure can be shown as an annotation (the
+          # full log needs a GitHub sign-in).
+          run: |
+            cat >/tmp/ci.sh <<'END'
+            set -eux
             pkg install -y git gmake pkgconf wayland wayland-protocols libxkbcommon pango cairo libepoll-shim
+            rm -rf /usr/src
             git clone -q --depth 1 --filter=blob:none --sparse -b releng/15.1 https://git.freebsd.org/src.git /usr/src
             git -C /usr/src sparse-checkout set sys
-          run: |
             git config --global --add safe.directory "$GITHUB_WORKSPACE"
+            cd "$GITHUB_WORKSPACE"
             ./ci/build.sh out
+            END
+            rc=0
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" sh /tmp/ci.sh >/tmp/ci.log 2>&1 || rc=$?
+            cat /tmp/ci.log
+            if [ $rc != 0 ]; then
+              msg=$(tail -n 40 /tmp/ci.log | cut -c1-300 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
+              echo "::error title=build failed (exit $rc)::$msg"
+              exit $rc
+            fi
       - uses: actions/upload-artifact@v4
         with:
           name: prebuilt
