@@ -56,7 +56,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # the versions the files were built for, for the release title and notes
-          tar -xzOf out/*.tar.gz ./MANIFEST >MANIFEST
+          tar -xzOf out/prebuilt-*.tar.gz ./MANIFEST >MANIFEST
           get() { sed -n "s/^$1=//p" MANIFEST; }
           title="Prebuilt for FreeBSD $(get release), kernel $(get kernel), $(get arch)"
           {
@@ -71,7 +71,7 @@ jobs:
             echo "| Microphone driver | $(get microphone_commit) |"
             echo
             echo "prebuilt-*: the microphone module, for setup.sh. The other files are for slab-repair:"
-              echo "each name ends in a fingerprint of the package or kernel versions it was built for."
+            echo "each name ends in a fingerprint of the package or kernel versions it was built for."
           } >notes.md
           # the tag stays "prebuilt" because setup.sh downloads from it
           gh release view prebuilt >/dev/null 2>&1 ||
