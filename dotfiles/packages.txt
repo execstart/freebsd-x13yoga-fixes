@@ -15,4 +15,4 @@ ghostty fish fastfetch tree bash git htop btop
 # camera, face unlock, remote and file access
 webcamd v4l-utils v4l_compat gstreamer1-plugins-v4l2 onnxruntime tpm2-tss libnfs krdc freerdp3 telegram-desktop wl-clipboard
 # building the fixes
-python3 rust cmake gmake kf6-extra-cmake-modules pkgconf
+python3 rust cmake gmake kf6-extra-cmake-modules pkgconf evdev-proto libepoll-shim
