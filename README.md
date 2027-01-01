@@ -23,5 +23,7 @@ Patches are tied to the versions named; check them before using on others.
 | `security/face-unlock` | Face unlock on the lock screen |
 | `repair` | Reapplies fixes after upgrades |
 
-The internal microphone driver is kept in its own repository.
+The internal microphone driver is in
+[its own repository](https://github.com/execstart/nextbsd-kernel-extensions-audio/blob/tigerlake/FREEBSD.md),
+branch `tigerlake`.
 Read a fix's README before installing it. Use at your own risk.
