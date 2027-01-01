@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PipeWire
+Exec=@HOME@/.local/bin/pipewire-start.sh
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,106 @@
+#!/bin/sh
+# Move this laptop to a newer FreeBSD 15.x without losing the customizations.
+#
+#   slab-upgrade check             look only: versions, leftovers, custom drivers
+#   slab-upgrade upgrade 15.2      snapshot, upgrade base and kernel modules (asks before changing packages)
+#   slab-upgrade upgrade -n 15.2   print what "upgrade" would run, change nothing
+#   slab-upgrade after             after the reboot: rebuild what needs it and verify
+#
+# Run as your own user; it uses doas. Official notes: freebsd.org/releases/<version>R/upgrading/
+set -eu
+DRY=0
+P=$HOME/Projects
+die() { echo "slab-upgrade: $*" >&2; exit 1; }
+say() { printf '\n== %s\n' "$*"; }
+run() { echo "+ $*"; [ $DRY = 1 ] || "$@"; }
+bad=0
+ok() { echo "  ok    $*"; }
+no() { echo "  FAIL  $*"; bad=$((bad + 1)); }
+
+# packages built for another kernel version than $1 (kernel modules carry it in their version)
+leftovers()
+{
+	pkg query '%n %v' | awk -v want="$1" 'match($2, /\.15[0-9][0-9][0-9][0-9][0-9]/) {
+	    if (substr($2, RSTART + 1, 7) != want) print $1 }'
+}
+
+check()
+{
+	kv=$(uname -K)
+	say "versions"
+	echo "  kernel $(freebsd-version -k), userland $(freebsd-version -u), running kernel $(freebsd-version -r)"
+	say "kernel module packages built for this kernel ($kv)"
+	l=$(leftovers "$kv")
+	[ -z "$l" ] && ok "all match" || no "built for another version: $(echo $l)"
+	say "sources needed to rebuild custom drivers"
+	[ -f /usr/src/sys/conf/kmod.mk ] && ok "/usr/src/sys" || no "/usr/src/sys is missing"
+	say "self-repair"
+	doas slab-repair status | sed 's/^/  /'
+}
+
+upgrade()
+{
+	[ "${1:-}" = -n ] && { DRY=1; shift; }
+	target=${1:-}
+	case $target in 15.[0-9]) ;; *) die "give the target release, for example: slab-upgrade upgrade 15.2" ;; esac
+	minor=${target#15.}
+	now=$(freebsd-version -k); now=${now%%-*}
+	case $now in 15.*) ;; *) die "this script only moves within FreeBSD 15 (you run $now)" ;; esac
+	[ "$minor" -gt "${now#15.}" ] || die "you already run $now"
+	want=$((1500000 + minor * 1000))
+	new="-o ABI=FreeBSD:15:$(uname -p) -o OSVERSION=$want"
+	be="pre-$target-$(date +%Y%m%d)"
+
+	say "1. boot environment (your way back: pick it in the loader menu)"
+	if bectl list -H | awk '{print $1}' | grep -qx "$be"; then echo "  $be exists"; else run doas bectl create -r "$be"; fi
+	say "2. save the current setup"
+	run "$P/slab-coral-freebsd/collect.sh"
+	run "$P/Claude/slab-repair/install.sh"
+	say "3. bring $now up to date"
+	run doas pkg upgrade -r FreeBSD-base
+	say "4. base system to $target"
+	run doas pkg $new upgrade -r FreeBSD-base
+	say "5. kernel modules (graphics, Wi-Fi firmware, ACPI) for $target"
+	run doas pkg $new update -f -r FreeBSD-ports-kmods
+	run doas pkg $new upgrade -r FreeBSD-ports-kmods
+	[ $DRY = 1 ] && { echo; echo "Dry run: nothing was changed."; return; }
+	l=$(leftovers "$want")
+	if [ -n "$l" ]; then
+		say "still built for the old kernel: $(echo $l)"
+		run doas pkg $new install -r FreeBSD-ports-kmods $l
+		l=$(leftovers "$want")
+	fi
+	[ -z "$l" ] || die "DO NOT REBOOT YET: $(echo $l) still built for the old kernel. Graphics may not start."
+	say "6. before you reboot"
+	echo "  Changed config files to merge, if any:"
+	find /etc /usr/local/etc -name '*.pkgnew' 2>/dev/null | sed 's/^/    /'
+	echo "  Update the boot loader as the release's upgrading page describes."
+	echo "  Then reboot, wait a few minutes for self-repair to rebuild, and run: slab-upgrade after"
+	echo "  If the screen stays black, choose boot environment $be in the loader menu."
+}
+
+after()
+{
+	say "rebuilding anything the upgrade affected (can take 10-20 minutes)"
+	doas env -i /usr/local/sbin/slab-repair build --retry </dev/null 2>&1 | cat
+	check
+	say "drivers and devices"
+	for m in i915kms yogatablet cuse; do
+		kldstat -q -m $m 2>/dev/null || kldstat -v | grep -qw "$m" && ok "$m loaded" || no "$m is not loaded"
+	done
+	doas service snd_hda_dsp status >/dev/null 2>&1 && ok "speaker and microphone driver" ||
+	    no "snd_hda_dsp not loaded, see /var/log/snd_hda_dsp-build.log"
+	grep -q 'digital microphones' /dev/sndstat && ok "internal microphone listed" || no "no internal microphone"
+	[ -c /dev/video0 ] && [ -c /dev/video2 ] && ok "both cameras" || no "a camera is missing"
+	doas service gazed status >/dev/null 2>&1 && ok "face unlock service" || no "gazed is not running"
+	say "result"
+	[ $bad = 0 ] && echo "  Everything checked is fine. Still try: sleep, lock screen face unlock, Wi-Fi, sound." ||
+	    echo "  $bad problem(s), marked FAIL above."
+}
+
+case ${1:-} in
+check) check ;;
+upgrade) shift; upgrade "$@" ;;
+after) after ;;
+*) sed -n '2,10p' "$0" ;;
+esac

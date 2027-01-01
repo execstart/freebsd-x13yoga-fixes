@@ -1,0 +1,63 @@
+touchpad:
+  gestures:
+    # Swallow the three-finger tap: it is a middle-click, which closes
+    # windows in the Overview desktop grid.
+#    - type: tap
+#      fingers: 3
+#      conditions: $plasma_overview_active
+
+    - type: swipe
+      fingers: 3
+      direction: up
+
+      actions:
+        - on: begin
+          plasma_shortcut: kwin,Cycle Overview
+
+    - type: swipe
+      fingers: 3
+      direction: down
+
+      actions:
+        - on: begin
+          plasma_shortcut: kwin,Cycle Overview Opposite
+
+    - type: swipe
+      fingers: 4
+      direction: up
+
+      actions:
+        - on: begin
+          plasma_shortcut: kwin,Window Maximize
+
+    - type: swipe
+      fingers: 4
+      direction: down
+
+      actions:
+        - on: begin
+          plasma_shortcut: kwin,Window Maximize
+
+#     - type: swipe
+#       fingers: 3
+#       direction: left
+#
+#       actions:
+#         - on: begin
+#           command: ~/.local/bin/tabbox.sh begin
+#         - on: update
+#           command: ~/.local/bin/tabbox.sh next
+#         - on: end
+#           command: ~/.local/bin/tabbox.sh end
+#
+#     - type: swipe
+#       fingers: 3
+#       direction: right
+#
+#       actions:
+#         - on: begin
+#           command: ~/.local/bin/tabbox.sh begin-rev
+#         - on: update
+#           command: ~/.local/bin/tabbox.sh next
+#         - on: end
+#           command: ~/.local/bin/tabbox.sh end

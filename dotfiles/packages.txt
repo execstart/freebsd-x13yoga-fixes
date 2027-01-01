@@ -1,0 +1,18 @@
+# Only what the fixes and theme need. Install:
+#   grep -v '^#' dotfiles/packages.txt | xargs doas pkg install -y
+# base and drivers
+drm-66-kmod gpu-firmware-intel-kmod-tigerlake wifi-firmware-iwlwifi-kmod-22000 iwmbt-firmware cpu-microcode libva-intel-media-driver libva-utils doas dbus seatd sddm
+# Plasma
+plasma6-kwin plasma6-spectacle plasma6-ksystemstats plasma6-plasma-integration-qt6 plasma6-breeze-gtk plasma6-breeze-qt6 plasma6-kde-gtk-config Kvantum
+# sound
+pipewire wireplumber pipewire-spa-oss-ng alsa-plugins lsp-plugins-lv2 calf-lv2 virtual_oss_bluetooth
+# Japanese input
+fcitx5 fcitx5-configtool fcitx5-qt6 fcitx5-gtk4 ja-fcitx5-anthy
+# fonts
+nerd-fonts-jetbrainsmono cantarell-fonts noto-basic noto-emoji roboto-fonts-ttf
+# terminal
+ghostty fish fastfetch tree bash git htop btop
+# camera, face unlock, remote and file access
+webcamd v4l-utils v4l_compat gstreamer1-plugins-v4l2 onnxruntime tpm2-tss libnfs krdc freerdp3 telegram-desktop wl-clipboard
+# building the fixes
+python3 rust cmake gmake kf6-extra-cmake-modules pkgconf

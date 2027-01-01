@@ -1,0 +1,7 @@
+[Desktop Entry]
+Exec=@HOME@/.local/bin/clipfix-watch.sh
+Name=clipfix watch
+NoDisplay=true
+Terminal=false
+Type=Application
+X-KDE-autostart-after=panel

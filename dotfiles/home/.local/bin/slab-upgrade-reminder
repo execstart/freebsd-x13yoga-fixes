@@ -1,0 +1,26 @@
+#!/bin/sh
+# Notify once a day from 30 days before the installed release loses support.
+# Usage: slab-upgrade-reminder [--test]
+note=$HOME/Documents/FreeBSD-upgrade-reminder.md
+seen="${XDG_STATE_HOME:-$HOME/.local/state}/slab-upgrade-reminder.day"
+mkdir -p "${seen%/*}"
+while :; do
+	rel=$(freebsd-version -u); rel=${rel%%-*}
+	case $rel in # from https://www.freebsd.org/security/ on 2026-12-30
+	15.1) end=2027-03-31 ;;
+	15.2) end=2027-09-30 ;;
+	*) end= ;;
+	esac
+	today=$(date +%Y-%m-%d)
+	if [ -n "$end" ]; then
+		left=$((($(date -j -f %Y-%m-%d "$end" +%s) - $(date +%s)) / 86400))
+		if [ "${1:-}" = --test ] || { [ $left -le 30 ] && [ "$(cat "$seen" 2>/dev/null)" != "$today" ]; }; then
+			when="ends in $left days ($end)"; [ $left -ge 0 ] || when="ended on $end"
+			notify-send --app-name="Upgrade reminder" --icon=system-software-update --expire-time=0 \
+			    "FreeBSD $rel support $when" "Upgrade with slab-upgrade. Steps: $note" &&
+			    { [ "${1:-}" = --test ] || echo "$today" >"$seen"; }
+		fi
+	fi
+	[ "${1:-}" = --test ] && exit 0
+	sleep 3600
+done

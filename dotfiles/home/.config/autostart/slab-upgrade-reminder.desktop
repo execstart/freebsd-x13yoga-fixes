@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=FreeBSD upgrade reminder
+Exec=@HOME@/.local/bin/slab-upgrade-reminder

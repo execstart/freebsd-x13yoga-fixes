@@ -1,0 +1,5 @@
+[localrules=1000]
+add path 'drm/*'       mode 0660 group video
+add path 'video*'      mode 0660 group video
+add path 'backlight/*' mode 0660 group operator
+add path 'usb/*'       mode 0660 group operator

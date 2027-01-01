@@ -1,0 +1,3 @@
+# /etc/auto_master needs:  /nfs  /etc/auto_nfs  -nosuid
+# Replace SERVER:/export with your share, then: sysrc autofs_enable=YES nfs_client_enable=YES
+share	-nfsv3,soft,intr,nolockd,retrans=3	SERVER:/export

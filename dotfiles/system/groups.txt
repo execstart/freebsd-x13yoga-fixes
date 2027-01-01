@@ -1,0 +1,2 @@
+# Add your user to these: pw groupmod GROUP -m USER
+wheel operator video u2f webcamd

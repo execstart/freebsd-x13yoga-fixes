@@ -6,6 +6,7 @@ Patches are tied to the versions named; check them before using on others.
 
 | Folder | Fixes |
 |---|---|
+| `audio/headphone-switch` | Sound stays on speakers with headphones in |
 | `audio/telegram-pipewire` | Telegram audio bypasses PipeWire |
 | `camera/cuse-leak` | webcamd wedges and blocks suspend |
 | `camera/webcam-resume` | Webcam dead after suspend |

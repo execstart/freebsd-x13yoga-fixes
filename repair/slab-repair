@@ -127,7 +127,26 @@ def wifi_suspend():
     return "repaired"
 
 
-QUICK = {"wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
+def jack_switch():
+    """Default sink follows the headphone jack."""
+    result = "ok"
+    for name, target, mode in (("snd-autoswitch.sh", "/usr/local/sbin/snd-autoswitch.sh", 0o755),
+                               ("snd-autoswitch.conf", "/usr/local/etc/devd/snd-autoswitch.conf", 0o644)):
+        want, t = (SHARE / "jack" / name).read_bytes(), Path(target)
+        if t.exists() and t.read_bytes() == want:
+            continue
+        result = "repaired"
+        if not DRY:
+            t.unlink(missing_ok=True)
+            t.write_bytes(want)
+            t.chmod(mode)
+            if name.endswith(".conf"):
+                subprocess.run(["service", "devd", "restart"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    return result
+
+
+QUICK = {"headphone-jack": jack_switch, "wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
          "webcam-sleep": webcam_sleep, "root-helper-lang": root_helper_lang}
 QUICK = {k: v for k, v in QUICK.items() if k in CONF["fixes"]}
 
