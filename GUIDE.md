@@ -18,10 +18,13 @@ guide and `setup.sh` have **not** been run on a fresh installation.
 
 ## Ready-made files
 
-For the microphone, tablet mode, webcam and keyboard, `setup.sh` first tries
-files built by GitHub Actions (the `prebuilt` release) and compiles only if none
-match your kernel. The checksum catches a broken download, not a tampered
-release. To compile yourself: `NO_PREBUILT=1 ./setup.sh install NAME`.
+GitHub Actions builds the microphone, tablet mode, webcam, keyboard, clipboard,
+KRDC, NFS and system monitor files (the `prebuilt` release). `setup.sh` and
+`slab-repair` use one only if it was built for exactly your package or kernel
+versions, and compile otherwise. The KDE programs therefore only match while
+your packages are the same as the last build's. The checksum catches a broken
+download, not a tampered release, and these files are installed as root.
+To always compile: `NO_PREBUILT=1 ./setup.sh install NAME`.
 Kernel sources are still needed, because drivers are rebuilt after upgrades.
 
 ## 0. Before you start
@@ -99,8 +102,8 @@ Only if gestures are dead after some logins:
 | Some KDE admin pages show wrong characters | `./setup.sh install root-helper-lang` | |
 | Linux apps slow (drawn on CPU) | `./setup.sh install linux-gpu` | start the app with `GDK_BACKEND=x11` |
 
-The clipboard, KRDC, NFS and system monitor fixes download KDE source and
-compile it, so they need a network and some time.
+The clipboard, KRDC, NFS and system monitor fixes use a ready-made build when
+your package versions match; otherwise they download KDE source and compile it.
 
 **External monitor:** first build libudev-devd 0.7.0 with
 `display/hdmi-hotplug/drm-minor.patch` (for example through the

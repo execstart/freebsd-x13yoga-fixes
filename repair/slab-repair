@@ -7,11 +7,13 @@
   slab-repair status     show what is in place, change nothing
   slab-repair test-build [ITEM...]   build without installing anything
   slab-repair seed [ITEM...]   record the fixes installed right now as good
+  slab-repair export DIR ITEM...     build and write archives to publish
   --retry                also retry builds that failed for this same version
+  --compile              never use ready-made builds
 Patches and sources are root-owned copies in /usr/local/share/slab-repair.
 Only the fixes listed in /usr/local/etc/slab-repair.conf are applied.
 """
-import fcntl, glob, hashlib, json, os, pwd, re, shlex, shutil, subprocess, sys, tempfile, time
+import fcntl, glob, hashlib, json, os, pwd, re, shlex, shutil, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 # services start with a bare PATH that lacks /usr/local (cmake, gmake, pkg)
@@ -23,6 +25,7 @@ USER = CONF["user"]
 HOME = Path(pwd.getpwnam(USER).pw_dir)
 KDE = "https://download.kde.org/stable"
 PLUGINS = Path("/usr/local/lib/qt6/plugins")
+USE_PREBUILT = CONF.get("prebuilt", True)
 
 
 def sh(*cmd, **kw):
@@ -271,64 +274,153 @@ def as_nobody(work, command, log):
             raise RuntimeError(f"build failed, see {log}")
 
 
-def build(name, install=True):
+# ------------------------------------------------------------ ready-made builds
+# GitHub Actions publishes them under names holding a fingerprint of the package
+# (or kernel) versions and of our patches, so only an exact match is ever found.
+PREBUILT_URL = "https://github.com/execstart/freebsd-x13yoga-fixes/releases/download/prebuilt"
+PREBUILT = ("krdc", "kguiaddons", "kio-nfs", "ksystemstats", "keyboard", "camera-fix", "tablet-mode")
+
+
+def key(name):
+    item = ITEMS[name]
+    deps = list(item["deps"])
+    if not item.get("kernel") and name != "keyboard":
+        deps += ["qt6-base", "kf6-kcoreaddons"]  # what every KDE build links against
+    h = hashlib.sha256(" ".join(f"{p}={version(p)}" for p in sorted(set(deps))).encode())
+    if item.get("kernel"):
+        h.update(sh("uname", "-K").stdout.strip().encode())
+    h.update(sh("uname", "-p").stdout.strip().encode())
+    files = [SHARE / "patches" / p for p in item.get("patches", [])]
+    local = item.get("local")
+    if local == "cuse":
+        files = [SHARE / "patches/cuse.patch", SHARE / "src/cuse/Makefile"]
+    elif local == "yogatablet":
+        files = [SHARE / "src/yogatablet/yogatablet.c", SHARE / "src/yogatablet/Makefile"]
+    elif local == "wvkbd-kde":
+        top = SHARE / "src/wvkbd-kde/src"
+        files = sorted(f for f in top.rglob("*") if f.is_file() and "build-deskintl" not in f.parts
+                       and (f.suffix in (".c", ".h", ".mk", ".xml") or f.name == "Makefile")
+                       and not f.name.endswith("-client-protocol.h"))
+    for f in files:
+        h.update(f.name.encode() + b"\0" + f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+def download(url, dest):
+    for attempt in range(10):
+        r = sh("fetch", "-q", "-o", str(dest), url)
+        if r.returncode == 0:
+            return True
+        if "Not Found" in r.stderr:
+            return False
+        time.sleep(30)  # the network may not be up yet
+    return False
+
+
+def prebuilt(name, work, log):
+    """Put a ready-made build in work/ready; return that folder, or None to compile."""
+    if not USE_PREBUILT or name not in PREBUILT:
+        return None
+    url = f"{PREBUILT_URL}/{name}-{key(name)}.tar.gz"
+    tar, sums, out = work / "ready.tar.gz", work / "ready.sha256", work / "ready"
+    try:
+        if not (download(url, tar) and download(url + ".sha256", sums)):
+            return None
+        if sha(tar) != sums.read_text().split()[0]:
+            raise RuntimeError("checksum mismatch")
+        with tarfile.open(tar) as t:
+            for k in targets_of(ITEMS[name]):  # read only the names we expect
+                member = t.getmember(Path(k).name)
+                if not member.isfile():
+                    raise RuntimeError("unexpected entry")
+                (out / k).parent.mkdir(parents=True, exist_ok=True)
+                (out / k).write_bytes(t.extractfile(member).read())
+                (out / k).chmod(0o755)
+        for k in targets_of(ITEMS[name]):
+            if not k.endswith(".ko") and "not found" in sh("ldd", str(out / k)).stdout:
+                raise RuntimeError("needs a library that is not installed")
+    except Exception as e:
+        with open(log, "a") as f:
+            f.write(f"ready-made build not used: {e}\n")
+        return None
+    with open(log, "a") as f:
+        f.write(f"using ready-made build {url}\n")
+    return out
+
+
+def export(name, out, dest):
+    """Write a build as an archive for publishing."""
+    archive = Path(dest) / f"{name}-{key(name)}.tar.gz"
+    with tarfile.open(archive, "w:gz") as t:
+        for k in sorted({Path(k).name: k for k in targets_of(ITEMS[name])}.values()):
+            if not k.endswith(".ko"):
+                sh("strip", str(out / k))
+            t.add(out / k, arcname=Path(k).name)
+    Path(f"{archive}.sha256").write_text(f"{sha(archive)}  {archive.name}\n")
+
+
+def build(name, install=True, dest=None):
     item = ITEMS[name]
     log = DB / f"{name}.log"
     log.write_text(f"{name}: {sig(item)}\n")
     work = Path(tempfile.mkdtemp(prefix=f"slab-repair-{name}-", dir="/var/tmp"))
     nobody = pwd.getpwnam("nobody")
     try:
-        if item.get("local") == "cuse":
-            src = work / "src"
-            shutil.copytree(SHARE / "src" / "cuse", src)
-            shutil.copy("/usr/src/sys/fs/cuse/cuse.c", src)
-            item = {**item, "patches": ["cuse.patch"], "level": 4}
-        elif "src" in item:
-            url, folder = kde(*item["src"])
-            fetch(url, work / "src.tar.xz")
-            sh("tar", "-C", str(work), "-xf", str(work / "src.tar.xz"), check=True)
-            src = work / folder
-        else:
-            src = work / "src"
-            shutil.copytree(SHARE / "src" / item["local"], src)
-        for p in [work, *work.rglob("*")]:
-            os.lchown(p, nobody.pw_uid, nobody.pw_gid)
-        for patch in item.get("patches", []):
-            as_nobody(src, f"patch -f -s -p{item['level']} -i {SHARE / 'patches' / patch}", log)
-        jobs = max(1, (os.cpu_count() or 2) - 2)
-        if item.get("local") == "wvkbd-kde":
-            out = src / "src"
-            as_nobody(out, "gmake LAYOUT=deskintl PKGS='wayland-client xkbcommon pangocairo epoll-shim' wvkbd-deskintl", log)
-        elif item.get("local") == "gaze":
-            out = src
-            clang = sorted(glob.glob("/usr/local/llvm*/lib/libclang.so"))
-            if not clang:
-                raise RuntimeError("no libclang; install an llvm package")
-            cargo = f"env CARGO_HOME={work}/cargo LIBCLANG_PATH={Path(clang[-1]).parent} cargo"
-            for attempt in range(10):  # the network may not be up yet
-                try:
-                    as_nobody(src, f"{cargo} fetch --locked", log)
-                    break
-                except RuntimeError:
-                    if attempt == 9:
-                        raise
-                    time.sleep(30)
-            as_nobody(src, f"{cargo} build --release --locked -j{jobs} -p gazed -p gaze-cli -p pam-gaze", log)
-        elif item.get("local") in ("yogatablet", "cuse"):
-            out = src
-            as_nobody(src, "env MAKEOBJDIR=. make", log)
-        else:
-            out = work / "build"
-            flags = " ".join(["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr/local",
-                              "-DBUILD_TESTING=OFF", *item.get("flags", [])])
-            as_nobody(work, f"cmake -S {src} -B {out} {flags}", log)
-            wanted = " ".join(f"--target {t}" for t in item.get("targets", []))
-            as_nobody(work, f"cmake --build {out} -j{jobs} {wanted}", log)
+        out = prebuilt(name, work, log) if install else None
+        if out is None:
+            if item.get("local") == "cuse":
+                src = work / "src"
+                shutil.copytree(SHARE / "src" / "cuse", src)
+                shutil.copy("/usr/src/sys/fs/cuse/cuse.c", src)
+                item = {**item, "patches": ["cuse.patch"], "level": 4}
+            elif "src" in item:
+                url, folder = kde(*item["src"])
+                fetch(url, work / "src.tar.xz")
+                sh("tar", "-C", str(work), "-xf", str(work / "src.tar.xz"), check=True)
+                src = work / folder
+            else:
+                src = work / "src"
+                shutil.copytree(SHARE / "src" / item["local"], src)
+            for p in [work, *work.rglob("*")]:
+                os.lchown(p, nobody.pw_uid, nobody.pw_gid)
+            for patch in item.get("patches", []):
+                as_nobody(src, f"patch -f -s -p{item['level']} -i {SHARE / 'patches' / patch}", log)
+            jobs = max(1, (os.cpu_count() or 2) - 2)
+            if item.get("local") == "wvkbd-kde":
+                out = src / "src"
+                as_nobody(out, "gmake LAYOUT=deskintl PKGS='wayland-client xkbcommon pangocairo epoll-shim' wvkbd-deskintl", log)
+            elif item.get("local") == "gaze":
+                out = src
+                clang = sorted(glob.glob("/usr/local/llvm*/lib/libclang.so"))
+                if not clang:
+                    raise RuntimeError("no libclang; install an llvm package")
+                cargo = f"env CARGO_HOME={work}/cargo LIBCLANG_PATH={Path(clang[-1]).parent} cargo"
+                for attempt in range(10):  # the network may not be up yet
+                    try:
+                        as_nobody(src, f"{cargo} fetch --locked", log)
+                        break
+                    except RuntimeError:
+                        if attempt == 9:
+                            raise
+                        time.sleep(30)
+                as_nobody(src, f"{cargo} build --release --locked -j{jobs} -p gazed -p gaze-cli -p pam-gaze", log)
+            elif item.get("local") in ("yogatablet", "cuse"):
+                out = src
+                as_nobody(src, "env MAKEOBJDIR=. make", log)
+            else:
+                out = work / "build"
+                flags = " ".join(["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr/local",
+                                  "-DBUILD_TESTING=OFF", *item.get("flags", [])])
+                as_nobody(work, f"cmake -S {src} -B {out} {flags}", log)
+                wanted = " ".join(f"--target {t}" for t in item.get("targets", []))
+                as_nobody(work, f"cmake --build {out} -j{jobs} {wanted}", log)
         outputs = targets_of(item)
         missing = [k for k in outputs if not (out / k).exists()]
         if missing:
             raise RuntimeError(f"build made no {missing[0]}, see {log}")
         if not install:
+            if dest:
+                export(name, out, dest)
             return
         os.chmod(work, 0o755)
         for built, target in outputs.items():
@@ -367,12 +459,14 @@ def report(lines):
 
 
 def main():
-    global DRY
-    args = [a for a in sys.argv[1:] if a != "--retry"]
+    global DRY, USE_PREBUILT
+    if "--compile" in sys.argv:
+        USE_PREBUILT = False
+    args = [a for a in sys.argv[1:] if a not in ("--retry", "--compile")]
     retry = "--retry" in sys.argv
     action, names = (args[0], args[1:]) if args else ("all", [])
-    DRY = action in ("status", "test-build")
-    if action not in ("all", "quick", "build", "status", "test-build", "seed"):
+    DRY = action in ("status", "test-build", "export")
+    if action not in ("all", "quick", "build", "status", "test-build", "seed", "export"):
         sys.exit(__doc__)
     if os.geteuid() != 0:
         sys.exit("run it with doas")
@@ -415,6 +509,11 @@ def main():
             except Exception as e:
                 save(name, {**state().get(name, {}), "failed": sig(ITEMS[name])})
                 failed.append(f"FAILED {name}: {e}")
+    if action == "export":  # export DIR ITEM...: build and archive, install nothing
+        for name in names[1:]:
+            build(name, install=False, dest=names[0])
+            print("exported", name, flush=True)
+        return
     if action == "test-build":
         for name in names or ITEMS:
             started = time.time()

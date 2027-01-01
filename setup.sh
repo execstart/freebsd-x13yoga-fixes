@@ -52,14 +52,7 @@ prebuilt() { # file: sets PB to a folder holding it, or fails
 	[ -f "$PB/$1" ]
 }
 trap '[ -z "$PB" ] || rm -rf "$PB"' EXIT
-# install a ready-made kernel module and tell slab-repair it is there
-module_add() { # fix module
-	run sh "$R/repair/install.sh" "$1" # first: it stops here if it must not go on
-	run doas install -m 555 "$PB/$2" "/boot/modules/$2"
-	run doas kldxref /boot/modules
-	run doas slab-repair seed "$1"
-	run doas slab-repair
-}
+# slab-repair downloads a ready-made build when one matches, else compiles
 repair_add() { run sh "$R/repair/install.sh" "$@"; run doas slab-repair; }
 repaired() { grep -qs "\"$1\"" /usr/local/etc/slab-repair.conf /var/db/slab-repair/state.json; }
 repair_del() { run sh "$R/repair/install.sh" --remove "$@"; }
@@ -192,7 +185,7 @@ undo_headphone_jack() {
 }
 check_tablet_mode() { [ -f /boot/modules/yogatablet.ko ]; }
 install_tablet_mode() {
-	if prebuilt yogatablet.ko; then module_add tablet-mode yogatablet.ko; else repair_add tablet-mode; fi
+	repair_add tablet-mode
 	case " $(sysrc -n kld_list 2>/dev/null) " in *" yogatablet "*) ;; *) run doas sysrc kld_list+=yogatablet ;; esac
 	run doas kldload -n yogatablet
 }
@@ -205,16 +198,7 @@ undo_tablet_mode() {
 KB=$R/input/on-screen-keyboard
 check_keyboard() { [ -x "$HOME/.local/bin/wvkbd-kde" ] && [ -f "$HOME/.config/autostart/tablet-keyboard.desktop" ]; }
 install_keyboard() {
-	if prebuilt wvkbd-deskintl && ! ldd "$PB/wvkbd-deskintl" | grep -q 'not found'; then
-		run sh "$R/repair/install.sh" keyboard
-		run mkdir -p "$HOME/.local/bin"
-		run install -m 755 "$PB/wvkbd-deskintl" "$HOME/.local/bin/wvkbd-kde"
-		run install -m 755 "$PB/wvkbd-deskintl" "$HOME/.local/bin/wvkbd-handle"
-		run doas slab-repair seed keyboard
-		run doas slab-repair
-	else
-		repair_add keyboard
-	fi
+	repair_add keyboard
 	place "$KB/tablet-keyboard.sh" "$HOME/.local/bin/tablet-keyboard.sh" 755
 	place "$KB/src/slab-osk" "$HOME/.local/bin/slab-osk" 755
 	place "$KB/tablet-keyboard.desktop" "$HOME/.config/autostart/tablet-keyboard.desktop" 644
@@ -228,13 +212,7 @@ check_webcam() { [ -f /usr/local/etc/devd/webcam-ir.conf ] && [ -f /boot/modules
 install_webcam() {
 	run doas mkdir -p /usr/local/libexec
 	run doas sysrc webcamd_enable=YES
-	if prebuilt cuse_slab.ko; then
-		module_add camera-fix cuse_slab.ko
-		run doas sysrc -f /boot/loader.conf cuse_slab_load=YES
-		repair_add webcam-sleep
-	else
-		repair_add camera-fix webcam-sleep
-	fi
+	repair_add camera-fix webcam-sleep
 	echo "Reboot to switch to the fixed cuse module."
 }
 undo_webcam() {

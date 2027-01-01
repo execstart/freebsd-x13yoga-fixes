@@ -9,6 +9,8 @@ on:
       - "input/tablet-mode/**"
       - "input/on-screen-keyboard/src/**"
       - "camera/cuse-leak/**"
+      - "kde-apps/**"
+      - "repair/**"
 permissions:
   contents: read
 jobs:
@@ -24,19 +26,10 @@ jobs:
           usesh: true
           # One script, so that any failure can be shown as an annotation (the
           # full log needs a GitHub sign-in).
+          # The full log needs a GitHub sign-in, so show its end as an annotation.
           run: |
-            cat >/tmp/ci.sh <<'END'
-            set -eux
-            pkg install -y git gmake pkgconf wayland wayland-protocols libxkbcommon pango cairo libepoll-shim evdev-proto
-            rm -rf /usr/src
-            git clone -q --depth 1 --filter=blob:none --sparse -b releng/15.1 https://git.freebsd.org/src.git /usr/src
-            git -C /usr/src sparse-checkout set sys
-            git config --global --add safe.directory "$GITHUB_WORKSPACE"
-            cd "$GITHUB_WORKSPACE"
-            ./ci/build.sh out
-            END
             rc=0
-            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" sh /tmp/ci.sh >/tmp/ci.log 2>&1 || rc=$?
+            env CI=true sh "$GITHUB_WORKSPACE/ci/run.sh" >/tmp/ci.log 2>&1 || rc=$?
             cat /tmp/ci.log
             if [ $rc != 0 ]; then
               msg=$(tail -n 18 /tmp/ci.log | cut -c1-160 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')
@@ -67,7 +60,7 @@ jobs:
           get() { sed -n "s/^$1=//p" MANIFEST; }
           title="Prebuilt for FreeBSD $(get release), kernel $(get kernel), $(get arch)"
           {
-            echo "Built by GitHub Actions. setup.sh downloads these when the kernel version matches."
+            echo "Built by GitHub Actions. They are used only when your versions match exactly."
             echo
             echo "| | |"
             echo "|---|---|"
@@ -77,7 +70,8 @@ jobs:
             echo "| Built from | $(get commit) |"
             echo "| Microphone driver | $(get microphone_commit) |"
             echo
-            echo "Files: snd_hda_dsp.ko, yogatablet.ko, cuse_slab.ko, wvkbd-deskintl."
+            echo "prebuilt-*: the microphone module, for setup.sh. The other files are for slab-repair:"
+              echo "each name ends in a fingerprint of the package or kernel versions it was built for."
           } >notes.md
           # the tag stays "prebuilt" because setup.sh downloads from it
           gh release view prebuilt >/dev/null 2>&1 ||

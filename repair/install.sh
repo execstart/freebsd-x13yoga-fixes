@@ -14,8 +14,8 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 remove=
 if [ "${1:-}" = --remove ]; then remove=1; shift; fi
 [ $# -gt 0 ] || { sed -n '2,12p' "$0"; exit 2; }
-[ "$(id -u)" != 0 ] || { echo "run as your own user, not root" >&2; exit 1; }
 D=${DESTDIR:-}
+[ "$(id -u)" != 0 ] || [ -n "$D" ] || { echo "run as your own user, not root" >&2; exit 1; }
 if [ -n "$D" ]; then as=; else as=doas; fi
 S=$D/usr/local/share/slab-repair
 C=$D/usr/local/etc/slab-repair.conf
@@ -75,7 +75,11 @@ for f in $want; do
 	esac
 	list="$list${list:+, }\"$f\""
 done
-printf '{"user": "%s", "fixes": [%s]}\n' "$(id -un)" "$list" >"$T/conf"
+# NO_PREBUILT=1 means compile, now and at later boots
+prebuilt=true
+[ -z "${NO_PREBUILT:-}" ] || prebuilt=false
+! grep -qs '"prebuilt": false' "$C" || prebuilt=false
+printf '{"user": "%s", "fixes": [%s], "prebuilt": %s}\n' "$(id -un)" "$list" "$prebuilt" >"$T/conf"
 
 $as mkdir -p "$D/usr/local/etc/rc.d" "$D/usr/local/sbin"
 $as install -m 644 "$T/conf" "$C"
