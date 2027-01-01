@@ -11,4 +11,5 @@ offered under that project's licence. See the SPDX headers upstream.
 | `camera/cuse-leak` | FreeBSD (BSD) |
 | `display/hdmi-hotplug/drm-minor.patch` | libudev-devd |
 
-No licence has been chosen yet for the original scripts and drivers here.
+The original scripts and drivers here are under the BSD 2-Clause licence in
+`LICENSE`. That licence does not replace the upstream licences above.
