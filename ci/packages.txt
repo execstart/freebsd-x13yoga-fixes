@@ -108,6 +108,7 @@ qtkeychain
 samba416
 shaderc
 shared-mime-info
+spice-gtk
 taglib
 vulkan-loader
 wayland
