@@ -22,7 +22,8 @@ GitHub Actions builds the microphone, tablet mode, webcam, keyboard, clipboard,
 KRDC, NFS and system monitor files (the `prebuilt` release). `setup.sh` and
 `slab-repair` use one only if it was built for exactly your package or kernel
 versions, and compile otherwise. The KDE programs therefore only match while
-your packages are the same as the last build's. The checksum catches a broken
+your packages are the same as the last build's; it runs weekly (Sunday morning,
+Indonesian time) and whenever a fix changes. The checksum catches a broken
 download, not a tampered release, and these files are installed as root.
 To always compile: `NO_PREBUILT=1 ./setup.sh install NAME`.
 Kernel sources are still needed, because drivers are rebuilt after upgrades.

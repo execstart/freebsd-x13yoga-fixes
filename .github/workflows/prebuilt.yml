@@ -1,6 +1,9 @@
 name: prebuilt
 on:
   workflow_dispatch:
+  schedule:
+    # weekly, so the KDE files keep matching the current packages
+    - cron: "23 19 * * 6"
   push:
     branches: [main]
     paths:
