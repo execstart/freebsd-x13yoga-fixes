@@ -456,6 +456,8 @@ def prebuilt(name, work, log):
         for k in targets_of(ITEMS[name]):
             if not ITEMS[name].get("kernel") and "not found" in sh("ldd", str(out / k)).stdout:
                 raise RuntimeError("needs a library that is not installed")
+            if "/var/tmp/" in sh("readelf", "-d", str(out / k)).stdout:
+                raise RuntimeError("looks for libraries in a deleted build folder")
     except Exception as e:
         with open(log, "a") as f:
             f.write(f"ready-made build not used: {e}\n")
@@ -547,6 +549,8 @@ def build(name, install=True, dest=None):
             else:
                 out = work / "build"
                 flags = " ".join(["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr/local",
+                                  # or programs keep looking for libraries in the deleted build folder
+                                  "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON",
                                   "-DBUILD_TESTING=OFF", *item.get("flags", [])])
                 as_nobody(work, f"cmake -S {src} -B {out} {flags}", log)
                 wanted = " ".join(f"--target {t}" for t in item.get("targets", []))
