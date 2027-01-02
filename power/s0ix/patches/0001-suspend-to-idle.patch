@@ -1,0 +1,993 @@
+--- a/sys/compat/linuxkpi/common/src/linux_acpi.c
++++ b/sys/compat/linuxkpi/common/src/linux_acpi.c
+@@ -125,7 +125,16 @@
+ 	 * acpi_sleep_event isn't always called so we use power_suspend_early
+ 	 * instead which means we don't know what state we're switching to.
+ 	 * TODO: Make acpi_sleep_event consistent
++	 *
++	 * With suspend-to-idle the devices keep their power, and drivers must
++	 * leave their own power management on.  As on Linux, the target sleep
++	 * state is S0 then.
+ 	 */
++	if (acpi_s2idle_enabled()) {
++		linux_acpi_target_sleep_state = ACPI_STATE_S0;
++		pm_suspend_target_state = PM_SUSPEND_TO_IDLE;
++		return;
++	}
+ 	linux_acpi_target_sleep_state = ACPI_STATE_S3;
+ 	pm_suspend_target_state = PM_SUSPEND_MEM;
+ }
+--- a/sys/dev/acpica/acpi_button.c
++++ b/sys/dev/acpica/acpi_button.c
+@@ -266,6 +266,7 @@
+ {
+     struct acpi_button_softc	*sc;
+ #ifdef EVDEV_SUPPORT
++    struct acpi_softc		*acpi_sc;
+     uint16_t key;
+ #endif
+ 
+@@ -285,6 +286,10 @@
+     }
+ 
+ #ifdef EVDEV_SUPPORT
++    /* This press only wakes the system up. */
++    acpi_sc = acpi_device_get_parent_softc(sc->button_dev);
++    if (acpi_sc != NULL && acpi_sc->acpi_in_s2idle)
++	return;
+     key = (sc->button_type == ACPI_SLEEP_BUTTON) ? KEY_SLEEP : KEY_POWER;
+     evdev_push_key(sc->button_evdev, key, 1);
+     evdev_sync(sc->button_evdev);
+--- a/sys/dev/acpica/acpi_cpu.c
++++ b/sys/dev/acpica/acpi_cpu.c
+@@ -507,6 +507,27 @@
+      */
+     smp_rendezvous_cpus(cpuset, smp_no_rendezvous_barrier, NULL,
+ 	smp_no_rendezvous_barrier, NULL);
++}
++
++/*
++ * During suspend-to-idle the CPUs must all reach the deepest state, or the
++ * package never will.  Nothing wakes them up regularly then, so a CPU that
++ * went into a shallow state based on its history would stay there.  The IPI
++ * gets CPUs that are idle already to choose again.
++ */
++static volatile bool	 cpu_s2idle;
++
++void
++acpi_cpu_set_s2idle(bool enable)
++{
++
++    cpu_s2idle = enable;
++#if defined(__amd64__) || defined(__i386__)
++    cpu_idle_deepest = enable;
++#endif
++    if (enable)
++	smp_rendezvous(smp_no_rendezvous_barrier, NULL,
++	    smp_no_rendezvous_barrier, NULL);
+ }
+ 
+ static void
+@@ -1086,6 +1107,7 @@
+     uint32_t	start_time, end_time;
+     ACPI_STATUS	status;
+     int		bm_active, cx_next_idx, i, us;
++    bool	s2idle;
+ 
+     /*
+      * Look up our CPU id to get our softc.  If it's NULL, we'll use C1
+@@ -1098,8 +1120,12 @@
+ 	return;
+     }
+ 
+-    /* If disabled, take the safe path. */
+-    if (is_idle_disabled(sc)) {
++    /*
++     * If disabled, take the safe path.  Suspending the CPU devices disables
++     * idle states too, which must not apply to suspend-to-idle.
++     */
++    s2idle = cpu_s2idle && sc->cpu_cx_count > 0;
++    if (!s2idle && is_idle_disabled(sc)) {
+ 	acpi_cpu_c1();
+ 	return;
+     }
+@@ -1121,6 +1147,8 @@
+ 	    break;
+ 	}
+     }
++    if (s2idle)
++	cx_next_idx = sc->cpu_cx_count - 1;
+ 
+     /*
+      * Check for bus master activity.  If there was activity, clear
+@@ -1129,7 +1157,7 @@
+      * time if USB is loaded.
+      */
+     cx_next = &sc->cpu_cx_states[cx_next_idx];
+-    if ((cpu_quirks & CPU_QUIRK_NO_BM_CTRL) == 0 &&
++    if (!s2idle && (cpu_quirks & CPU_QUIRK_NO_BM_CTRL) == 0 &&
+ 	cx_next_idx > sc->cpu_non_c3 &&
+ 	(!cx_next->do_mwait || cx_next->mwait_bm_avoidance)) {
+ 	status = AcpiReadBitRegister(ACPI_BITREG_BUS_MASTER_STATUS, &bm_active);
+--- a/sys/dev/acpica/acpi_lid.c
++++ b/sys/dev/acpica/acpi_lid.c
+@@ -94,6 +94,7 @@
+ static int
+ acpi_lid_status_update(struct acpi_lid_softc *sc)
+ {
++	struct acpi_softc *acpi_sc;
+ 	ACPI_STATUS status;
+ 	int lid_status;
+ 
+@@ -110,13 +111,25 @@
+ 	else
+ 		lid_status = (lid_status != 0); /* range check value */
+ 
++	acpi_sc = acpi_device_get_parent_softc(sc->lid_dev);
++	if (acpi_sc != NULL)
++		acpi_sc->acpi_lid_closed = (lid_status == 0);
++
+ 	if (sc->lid_status == lid_status)
+ 		return (EALREADY);
+ 	sc->lid_status = lid_status;
+ 
+-	/* Send notification via devd */
+-	acpi_UserNotify("Lid", sc->lid_handle, sc->lid_status);
++	if (acpi_sc != NULL && acpi_sc->acpi_in_s2idle && lid_status != 0)
++		atomic_set_int(&acpi_sc->acpi_s2idle_wake,
++		    ACPI_S2IDLE_WAKE_LID);
+ 
++	/*
++	 * Send notification via devd.  Closing the lid while asleep must not
++	 * request another sleep after the wakeup.
++	 */
++	if (acpi_sc == NULL || !acpi_sc->acpi_in_s2idle || lid_status != 0)
++		acpi_UserNotify("Lid", sc->lid_handle, sc->lid_status);
++
+ #ifdef EVDEV_SUPPORT
+ 	/* Notify evdev about lid status */
+ 	evdev_push_sw(sc->lid_evdev, SW_LID, lid_status ? 0 : 1);
+--- a/sys/dev/acpica/acpi.c
++++ b/sys/dev/acpica/acpi.c
+@@ -54,6 +54,7 @@
+ 
+ #if defined(__i386__) || defined(__amd64__)
+ #include <machine/clock.h>
++#include <machine/intr_machdep.h>
+ #include <machine/pci_cfgreg.h>
+ #include <x86/cputypes.h>
+ #include <x86/x86_var.h>
+@@ -113,6 +114,38 @@
+ static void	acpi_lookup(void *arg, const char *name, device_t *dev);
+ static int	acpi_modevent(struct module *mod, int event, void *junk);
+ 
++/*
++ * With hw.acpi.s2idle set, requests for S3 enter suspend-to-idle instead.  S3
++ * is then available even if the firmware does not have it.
++ */
++static bool
++acpi_use_s2idle(struct acpi_softc *sc, int state)
++{
++
++#if defined(__amd64__)
++    return (sc->acpi_s2idle != 0 && state == ACPI_STATE_S3);
++#else
++    return (false);
++#endif
++}
++
++/* For callers without a softc. */
++bool
++acpi_s2idle_enabled(void)
++{
++    struct acpi_softc *sc;
++
++    sc = devclass_get_softc(devclass_find("acpi"), 0);
++    return (sc != NULL && acpi_use_s2idle(sc, ACPI_STATE_S3));
++}
++
++static bool
++acpi_state_supported(struct acpi_softc *sc, int state)
++{
++
++    return (acpi_sleep_states[state] || acpi_use_s2idle(sc, state));
++}
++
+ static device_probe_t		acpi_probe;
+ static device_attach_t		acpi_attach;
+ static device_suspend_t		acpi_suspend;
+@@ -254,6 +287,9 @@
+ 
+ #define ACPI_MINIMUM_AWAKETIME	5
+ 
++/* Seconds after suspend-to-idle during which sleep requests are ignored. */
++#define ACPI_S2IDLE_SETTLE	15
++
+ /* Holds the description of the acpi0 device. */
+ static char acpi_desc[ACPI_OEM_ID_SIZE + ACPI_OEM_TABLE_ID_SIZE + 2];
+ 
+@@ -589,7 +625,7 @@
+     SYSCTL_ADD_PROC(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+ 	OID_AUTO, "supported_sleep_state",
+ 	CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE,
+-	0, 0, acpi_supported_sleep_state_sysctl, "A",
++	sc, 0, acpi_supported_sleep_state_sysctl, "A",
+ 	"List supported ACPI sleep states.");
+     SYSCTL_ADD_PROC(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+ 	OID_AUTO, "power_button_state",
+@@ -614,7 +650,12 @@
+ 	OID_AUTO, "suspend_state",
+ 	CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE,
+ 	&sc->acpi_suspend_sx, 0, acpi_sleep_state_sysctl, "A", "");
++#if defined(__amd64__)
+     SYSCTL_ADD_INT(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
++	OID_AUTO, "s2idle", CTLFLAG_RWTUN, &sc->acpi_s2idle, 0,
++	"Enter suspend-to-idle instead of S3");
++#endif
++    SYSCTL_ADD_INT(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+ 	OID_AUTO, "sleep_delay", CTLFLAG_RW, &sc->acpi_sleep_delay, 0,
+ 	"sleep delay in seconds");
+     SYSCTL_ADD_INT(&sc->acpi_sysctl_ctx, SYSCTL_CHILDREN(sc->acpi_sysctl_tree),
+@@ -680,13 +721,13 @@
+     sc->acpi_lid_switch_sx = ACPI_STATE_UNKNOWN;
+     sc->acpi_standby_sx = acpi_sleep_states[ACPI_STATE_S1] ?
+ 	ACPI_STATE_S1 : ACPI_STATE_UNKNOWN;
+-    sc->acpi_suspend_sx = acpi_sleep_states[ACPI_STATE_S3] ?
++    sc->acpi_suspend_sx = acpi_state_supported(sc, ACPI_STATE_S3) ?
+ 	ACPI_STATE_S3 : ACPI_STATE_UNKNOWN;
+ 
+     /* Pick the first valid sleep state for the sleep button default. */
+     sc->acpi_sleep_button_sx = ACPI_STATE_UNKNOWN;
+     for (state = ACPI_STATE_S1; state <= ACPI_STATE_S4; state++)
+-	if (acpi_sleep_states[state]) {
++	if (acpi_state_supported(sc, state)) {
+ 	    sc->acpi_sleep_button_sx = state;
+ 	    break;
+ 	}
+@@ -2014,7 +2055,53 @@
+ 		return (sizeof(ACPI_HANDLE));
+ 	default:
+ 		return (0);
++	}
++}
++
++static int acpi_s2idle_d3cold = 1;
++SYSCTL_INT(_debug_acpi, OID_AUTO, s2idle_d3cold, CTLFLAG_RWTUN,
++    &acpi_s2idle_d3cold, 0,
++    "Use D3cold in suspend-to-idle for devices that support it");
++
++static bool
++acpi_s2idle_wants_d3cold(ACPI_HANDLE handle)
++{
++    ACPI_HANDLE pr3;
++    int s0w;
++
++    return (ACPI_SUCCESS(AcpiGetHandle(handle, "_PR3", &pr3)) &&
++	ACPI_SUCCESS(acpi_GetInteger(handle, "_S0W", &s0w)) &&
++	s0w == ACPI_STATE_D3_COLD);
++}
++
++/*
++ * Devices can share power resources.  Take references for all PCI devices that
++ * can go to D3cold before the first one is powered down, otherwise it would
++ * turn off a resource that others still use.
++ */
++static void
++acpi_s2idle_ref_power(void)
++{
++    ACPI_HANDLE handle;
++    device_t *buses, *children;
++    devclass_t dc;
++    int i, j, nbuses, nchildren;
++
++    dc = devclass_find("pci");
++    if (acpi_s2idle_d3cold == 0 || dc == NULL ||
++	devclass_get_devices(dc, &buses, &nbuses) != 0)
++	return;
++    for (i = 0; i < nbuses; i++) {
++	if (device_get_children(buses[i], &children, &nchildren) != 0)
++	    continue;
++	for (j = 0; j < nchildren; j++) {
++	    handle = acpi_get_handle(children[j]);
++	    if (handle != NULL && acpi_s2idle_wants_d3cold(handle))
++		acpi_pwr_switch_consumer(handle, ACPI_STATE_D0);
+ 	}
++	free(children, M_TEMP);
++    }
++    free(buses, M_TEMP);
+ }
+ 
+ int
+@@ -2042,10 +2129,18 @@
+ 	return (ENXIO);
+ 
+     /*
++     * _S3D does not apply to suspend-to-idle.  Use D3cold for devices that the
++     * firmware can wake from it, as it says that they really support it.
++     */
++    sc = device_get_softc(bus);
++    if (sc->acpi_in_s2idle && acpi_s2idle_d3cold != 0 &&
++	*dstate == ACPI_STATE_D3 && acpi_s2idle_wants_d3cold(handle))
++	return (0);
++
++    /*
+      * Override next state with the value from _SxD, if present.
+      * Note illegal _S0D is evaluated because some systems expect this.
+      */
+-    sc = device_get_softc(bus);
+     snprintf(sxd, sizeof(sxd), "_S%dD", sc->acpi_sstate);
+     status = acpi_GetInteger(handle, sxd, dstate);
+     if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+@@ -3181,7 +3276,7 @@
+ 
+     if (state < ACPI_STATE_S1 || state > ACPI_S_STATES_MAX)
+ 	return (EINVAL);
+-    if (!acpi_sleep_states[state])
++    if (!acpi_state_supported(sc, state))
+ 	return (EOPNOTSUPP);
+ 
+     /*
+@@ -3192,6 +3287,16 @@
+ 	return (0);
+     }
+ 
++    /* The system is still settling, and the request may be a stale one. */
++    if (state != ACPI_STATE_S5 && (sc->acpi_in_s2idle ||
++	(sc->acpi_s2idle_resumed && sbinuptime() - sc->acpi_s2idle_resume_sbt <
++	ACPI_S2IDLE_SETTLE * SBT_1S))) {
++	device_printf(sc->acpi_dev,
++	    "sleep request ignored, woke up less than %d s ago\n",
++	    ACPI_S2IDLE_SETTLE);
++	return (EBUSY);
++    }
++
+     /* Wait until sleep is enabled. */
+     while (sc->acpi_sleep_disabled) {
+ 	AcpiOsSleep(1000);
+@@ -3348,8 +3453,132 @@
+     ACPI_SS_SLP_PREP,
+     ACPI_SS_SLEPT,
+ };
++
++#if defined(__amd64__)
++static int acpi_s2idle_timeout;
++SYSCTL_INT(_debug_acpi, OID_AUTO, s2idle_timeout, CTLFLAG_RWTUN,
++    &acpi_s2idle_timeout, 0,
++    "Wake up from suspend-to-idle by itself after this many seconds (0: never)");
+ 
+ /*
++ * Suspend-to-idle: with all devices suspended and the timers stopped, idle
++ * until an interrupt arrives.  Then let the ACPI handlers find out what it was,
++ * and go back to idle if there is no reason to wake up.  Without a wake timer
++ * only do that while the lid is closed, so that the system cannot get lost.
++ */
++static void
++acpi_do_s2idle(struct acpi_softc *sc)
++{
++    const char *reason;
++    struct intsrc *sci;
++    uint64_t begin, end, freq, left, limit, longest, now, round;
++    u_long scis, last;
++    register_t intr;
++    u_int wake;
++    int by_sci, count, rounds;
++
++    if (acpi_susp_bounce) {
++	device_printf(sc->acpi_dev,
++	    "debug.acpi.suspend_bounce set; not suspending-to-idle\n");
++	return;
++    }
++
++    freq = MAX(tsc_freq, 1);
++    limit = acpi_s2idle_timeout > 0 ? (uint64_t)acpi_s2idle_timeout : 0;
++    if (limit != 0 && !suspendclock_can_wake()) {
++	device_printf(sc->acpi_dev,
++	    "suspend-to-idle: no timer to wake up with, not sleeping\n");
++	return;
++    }
++
++    sc->acpi_s2idle_wake = 0;
++    sci = intr_lookup_source(AcpiGbl_FADT.SciInterrupt);
++    by_sci = rounds = 0;
++    longest = 0;
++
++    /*
++     * The caller holds the bus topology lock, which is Giant.  This thread
++     * stays on its CPU while the system is idle, so a thread that waits for
++     * Giant, such as a callout of atkbd(4), would spin all the time and keep
++     * its CPU awake.  The pause() below drops Giant as well.
++     */
++    DROP_GIANT();
++    begin = rdtsc();
++    for (count = 1;; count++) {
++	acpi_cpu_set_s2idle(true);
++	suspendclock();
++	intr = intr_disable();
++	intr_suspend();
++
++	/* The SCI carries the lid, button and other wake events. */
++	intr_enable_src(AcpiGbl_FADT.SciInterrupt);
++
++	/*
++	 * The clock code ignores the timer interrupt while the clock is
++	 * suspended, but it ends the idle state.  The timer cannot be set for
++	 * more than 2^32 ticks, so this can take several rounds.
++	 */
++	last = sci != NULL ? *sci->is_count : 0;
++	now = end = rdtsc();
++	while (sc->acpi_s2idle_wake == 0 &&
++	    (limit == 0 || end - begin < limit * freq)) {
++	    round = end;
++	    left = 0;
++	    if (limit != 0) {
++		left = MIN(limit * freq - (end - begin), UINT32_MAX / 2);
++		suspendclock_wake_start((sbintime_t)((left << 32) / freq) + 1);
++	    }
++	    cpu_idle(0);
++	    intr_disable();
++	    end = rdtsc();
++	    rounds++;
++	    /* Something else than the timer. */
++	    if (limit == 0 || end - round < left ||
++		(sci != NULL && *sci->is_count != last))
++		break;
++	}
++	if (limit != 0)
++	    suspendclock_wake_stop();
++	intr_resume(false);
++	intr_restore(intr);
++	acpi_cpu_set_s2idle(false);
++	resumeclock();
++
++	/*
++	 * Let the handlers run.  They may sleep, so the clock is needed.  Do
++	 * not drain the ACPI task queue, this may be running from it.
++	 */
++	scis = sci != NULL ? *sci->is_count : 0;
++	if (scis != last)
++	    by_sci++;
++	longest = MAX(longest, end - now);
++	pause("s2idle", MAX(hz / 5, 1));
++
++	wake = sc->acpi_s2idle_wake;
++	if ((wake & ACPI_S2IDLE_WAKE_BUTTON) != 0)
++	    reason = "button";
++	else if ((wake & ACPI_S2IDLE_WAKE_LID) != 0)
++	    reason = "lid opened";
++	else if (limit != 0 && end - begin >= limit * freq)
++	    reason = "timer";
++	else if (limit == 0 && !sc->acpi_lid_closed)
++	    reason = "other";
++	else
++	    continue;
++	break;
++    }
++    PICKUP_GIANT();
++    device_printf(sc->acpi_dev,
++	"suspend-to-idle: slept %ju s, woken by: %s\n",
++	(uintmax_t)((end - begin) / freq), reason);
++    device_printf(sc->acpi_dev,
++	"suspend-to-idle: interrupted %d time(s), by SCI %d time(s), "
++	"%d timer rounds, longest sleep %ju ms\n", count - 1, by_sci, rounds,
++	(uintmax_t)(longest * 1000 / freq));
++}
++#endif
++
++/*
+  * Enter the desired system sleep state.
+  *
+  * Currently we support S1-S5 but S4 is only S4BIOS
+@@ -3362,12 +3591,14 @@
+     ACPI_EVENT_STATUS power_button_status;
+     enum acpi_sleep_state slp_state;
+     int sleep_result;
++    bool s2idle;
+ 
+     ACPI_FUNCTION_TRACE_U32((char *)(uintptr_t)__func__, state);
+ 
+     if (state < ACPI_STATE_S1 || state > ACPI_S_STATES_MAX)
+ 	return_ACPI_STATUS (AE_BAD_PARAMETER);
+-    if (!acpi_sleep_states[state]) {
++    s2idle = acpi_use_s2idle(sc, state);
++    if (!acpi_state_supported(sc, state)) {
+ 	device_printf(sc->acpi_dev, "Sleep state S%d not supported by BIOS\n",
+ 	    state);
+ 	return (AE_SUPPORT);
+@@ -3391,7 +3622,17 @@
+     }
+ 
+     EVENTHANDLER_INVOKE(power_suspend_early);
+-    stop_all_proc();
++    if (stop_all_proc_timeout(20 * hz) == EWOULDBLOCK) {
++	device_printf(sc->acpi_dev,
++	    "could not stop all processes, sleep cancelled\n");
++	resume_all_proc();
++	EVENTHANDLER_INVOKE(power_resume);
++	sc->acpi_next_sstate = 0;
++	callout_schedule(&acpi_sleep_timer, hz * ACPI_MINIMUM_AWAKETIME);
++	if (devctl_process_running())
++	    acpi_UserNotify("Resume", ACPI_ROOT_OBJECT, state);
++	return_ACPI_STATUS (AE_ERROR);
++    }
+     suspend_all_fs();
+     EVENTHANDLER_INVOKE(power_suspend);
+ 
+@@ -3416,6 +3657,10 @@
+     slp_state = ACPI_SS_NONE;
+ 
+     sc->acpi_sstate = state;
++    sc->acpi_in_s2idle = s2idle;
++    power_s2idle_active = s2idle;
++    if (s2idle)
++	acpi_s2idle_ref_power();
+ 
+     /* Enable any GPEs as appropriate and requested by the user. */
+     acpi_wake_prep_walk(state);
+@@ -3435,7 +3680,13 @@
+     }
+     slp_state = ACPI_SS_DEV_SUSPEND;
+ 
+-    status = AcpiEnterSleepStatePrep(state);
++    /* No S-state is entered for suspend-to-idle, so do not prepare for one. */
++    if (s2idle) {
++	EVENTHANDLER_INVOKE(acpi_post_dev_suspend,
++	    POWER_STYPE_SUSPEND_TO_IDLE);
++	status = AE_OK;
++    } else
++	status = AcpiEnterSleepStatePrep(state);
+     if (ACPI_FAILURE(status)) {
+ 	device_printf(sc->acpi_dev, "AcpiEnterSleepStatePrep failed - %s\n",
+ 		      AcpiFormatException(status));
+@@ -3446,6 +3697,14 @@
+     if (sc->acpi_sleep_delay > 0)
+ 	DELAY(sc->acpi_sleep_delay * 1000000);
+ 
++#if defined(__amd64__)
++    if (s2idle) {
++	/* Stops and restarts the clock itself. */
++	acpi_do_s2idle(sc);
++	slp_state = ACPI_SS_SLEPT;
++	goto backout;
++    }
++#endif
+     suspendclock();
+     intr = intr_disable();
+     if (state != ACPI_STATE_S1) {
+@@ -3517,15 +3776,17 @@
+      * process.  This handles both the error and success cases.
+      */
+ backout:
+-    if (slp_state >= ACPI_SS_SLP_PREP)
++    if (slp_state >= ACPI_SS_SLP_PREP && !s2idle)
+ 	resumeclock();
+     if (slp_state >= ACPI_SS_GPE_SET) {
+ 	acpi_wake_prep_walk(state);
+ 	sc->acpi_sstate = ACPI_STATE_S0;
+     }
++    if (s2idle && slp_state >= ACPI_SS_DEV_SUSPEND)
++	EVENTHANDLER_INVOKE(acpi_pre_dev_resume, POWER_STYPE_SUSPEND_TO_IDLE);
+     if (slp_state >= ACPI_SS_DEV_SUSPEND)
+ 	DEVICE_RESUME(root_bus);
+-    if (slp_state >= ACPI_SS_SLP_PREP)
++    if (slp_state >= ACPI_SS_SLP_PREP && !s2idle)
+ 	AcpiLeaveSleepState(state);
+     if (slp_state >= ACPI_SS_SLEPT) {
+ #if defined(__i386__) || defined(__amd64__)
+@@ -3535,6 +3796,13 @@
+ 	acpi_resync_clock(sc);
+ 	acpi_enable_fixed_events(sc);
+     }
++    if (s2idle) {
++	/* The clock works again now.  See acpi_ignore_button(). */
++	sc->acpi_s2idle_resume_sbt = sbinuptime();
++	sc->acpi_s2idle_resumed = true;
++	sc->acpi_in_s2idle = false;
++	power_s2idle_active = false;
++    }
+     sc->acpi_next_sstate = 0;
+ 
+     bus_topo_unlock();
+@@ -3908,7 +4176,25 @@
+ {
+ 
+     EVENTHANDLER_INVOKE(acpi_wakeup_event, *(int *)context);
++}
++
++#if defined(__amd64__) || defined(__i386__)
++/*
++ * Unlike with S3, the button press that ends suspend-to-idle is delivered as a
++ * normal press.  Acting on it would power the system off or put it back to
++ * sleep right away, so ignore presses during the sleep and shortly after it.
++ */
++static bool
++acpi_ignore_button(struct acpi_softc *sc)
++{
++
++    if (sc->acpi_in_s2idle)
++	atomic_set_int(&sc->acpi_s2idle_wake, ACPI_S2IDLE_WAKE_BUTTON);
++    return (sc->acpi_in_s2idle || (sc->acpi_s2idle_resumed &&
++	sbinuptime() - sc->acpi_s2idle_resume_sbt <
++	ACPI_MINIMUM_AWAKETIME * SBT_1S));
+ }
++#endif
+ 
+ UINT32
+ acpi_event_power_button_sleep(void *context)
+@@ -3922,6 +4208,8 @@
+     ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
+ 
+ #if defined(__amd64__) || defined(__i386__)
++    if (acpi_ignore_button(sc))
++	return_VALUE (ACPI_INTERRUPT_HANDLED);
+     if (ACPI_FAILURE(AcpiOsExecute(OSL_NOTIFY_HANDLER,
+ 	acpi_invoke_sleep_eventhandler, &sc->acpi_power_button_sx)))
+ 	return_VALUE (ACPI_INTERRUPT_NOT_HANDLED);
+@@ -3952,6 +4240,10 @@
+ 
+     ACPI_FUNCTION_TRACE((char *)(uintptr_t)__func__);
+ 
++#if defined(__amd64__) || defined(__i386__)
++    if (acpi_ignore_button(sc))
++	return_VALUE (ACPI_INTERRUPT_HANDLED);
++#endif
+     if (ACPI_FAILURE(AcpiOsExecute(OSL_NOTIFY_HANDLER,
+ 	acpi_invoke_sleep_eventhandler, &sc->acpi_sleep_button_sx)))
+ 	return_VALUE (ACPI_INTERRUPT_NOT_HANDLED);
+@@ -4272,7 +4564,7 @@
+ 
+     sbuf_new(&sb, NULL, 32, SBUF_AUTOEXTEND);
+     for (state = ACPI_STATE_S1; state < ACPI_S_STATE_COUNT; state++)
+-	if (acpi_sleep_states[state])
++	if (acpi_state_supported(arg1, state))
+ 	    sbuf_printf(&sb, "%s ", acpi_sstate2sname(state));
+     sbuf_trim(&sb);
+     sbuf_finish(&sb);
+@@ -4294,7 +4586,8 @@
+ 	new_state = acpi_sname2sstate(sleep_state);
+ 	if (new_state < ACPI_STATE_S1)
+ 	    return (EINVAL);
+-	if (new_state < ACPI_S_STATE_COUNT && !acpi_sleep_states[new_state])
++	if (new_state < ACPI_S_STATE_COUNT && !acpi_sleep_states[new_state] &&
++	    (new_state != ACPI_STATE_S3 || !acpi_s2idle_enabled()))
+ 	    return (EOPNOTSUPP);
+ 	if (new_state != old_state)
+ 	    *(int *)oidp->oid_arg1 = new_state;
+--- a/sys/dev/acpica/acpivar.h
++++ b/sys/dev/acpica/acpivar.h
+@@ -42,6 +42,7 @@
+ #include <sys/mutex.h>
+ #include <sys/selinfo.h>
+ #include <sys/sx.h>
++#include <sys/power.h>
+ #include <sys/sysctl.h>
+ 
+ #include <machine/bus.h>
+@@ -81,6 +82,16 @@
+ 
+     /* System Resources */
+     struct resource_list sysres_rl;
++
++    /* Suspend-to-idle.  Kept last so that existing modules still match. */
++    int			acpi_s2idle;		/* S3 requests use s2idle. */
++    bool		acpi_in_s2idle;
++    bool		acpi_s2idle_resumed;
++    sbintime_t		acpi_s2idle_resume_sbt;
++    bool		acpi_lid_closed;
++    volatile u_int	acpi_s2idle_wake;	/* Wake events seen. */
++#define	ACPI_S2IDLE_WAKE_BUTTON	0x1
++#define	ACPI_S2IDLE_WAKE_LID	0x2
+ };
+ 
+ struct acpi_device {
+@@ -191,6 +202,7 @@
+ #define	ACPI_THERMAL		0x01000000
+ #define	ACPI_TIMER		0x02000000
+ #define	ACPI_OEM		0x04000000
++#define	ACPI_SPMC		0x08000000
+ 
+ /*
+  * Constants for different interrupt models used with acpi_SetIntrModel().
+@@ -488,6 +500,19 @@
+ EVENTHANDLER_DECLARE(acpi_acad_event, acpi_event_handler_t);
+ EVENTHANDLER_DECLARE(acpi_video_event, acpi_event_handler_t);
+ 
++/*
++ * Invoked for suspend-to-idle only: after all devices are suspended, and
++ * before any of them is resumed.
++ */
++typedef void (*acpi_dev_suspend_handler_t)(void *, enum power_stype);
++
++EVENTHANDLER_DECLARE(acpi_post_dev_suspend, acpi_dev_suspend_handler_t);
++EVENTHANDLER_DECLARE(acpi_pre_dev_resume, acpi_dev_suspend_handler_t);
++
++/* Keep all CPUs in their deepest idle state, whatever the idle history. */
++void		acpi_cpu_set_s2idle(bool enable);
++bool		acpi_s2idle_enabled(void);
++
+ /* Device power control. */
+ ACPI_STATUS	acpi_pwr_wake_enable(ACPI_HANDLE consumer, int enable);
+ ACPI_STATUS	acpi_pwr_switch_consumer(ACPI_HANDLE consumer, int state);
+--- a/sys/dev/pci/pci.c
++++ b/sys/dev/pci/pci.c
+@@ -42,6 +42,7 @@
+ #include <sys/limits.h>
+ #include <sys/linker.h>
+ #include <sys/malloc.h>
++#include <sys/power.h>
+ #include <sys/module.h>
+ #include <sys/queue.h>
+ #include <sys/sbuf.h>
+@@ -370,6 +371,18 @@
+     &pci_do_power_resume, 1,
+   "Transition from D3 -> D0 on resume.");
+ 
++static int pci_s2idle_nodriver = 1;
++SYSCTL_INT(_hw_pci, OID_AUTO, s2idle_nodriver, CTLFLAG_RWTUN,
++    &pci_s2idle_nodriver, 1,
++    "Power down devices without a driver in suspend-to-idle: 0 none, "
++    "1 USB4/Thunderbolt and base peripherals, 2 all but memory, storage, "
++    "display and bridge devices.");
++
++static int pci_d3hot = 1;
++SYSCTL_INT(_hw_pci, OID_AUTO, d3hot, CTLFLAG_RWTUN,
++    &pci_d3hot, 1,
++    "Allow requests for D3hot (0: fail them, as before).");
++
+ int pci_do_power_suspend = 1;
+ SYSCTL_INT(_hw_pci, OID_AUTO, do_power_suspend, CTLFLAG_RWTUN,
+     &pci_do_power_suspend, 1,
+@@ -2861,6 +2874,9 @@
+ 	 * behavior when going from D3 -> D3.
+ 	 */
+ 	oldstate = pci_get_powerstate(child);
++	/* The power management registers know only one D3 state. */
++	if (state == PCI_POWERSTATE_D3_HOT && pci_d3hot)
++		state = PCI_POWERSTATE_D3;
+ 	if (oldstate == state)
+ 		return (0);
+ 
+@@ -4654,6 +4670,34 @@
+ 		}
+ 	}
+ 	dev_wired_cache_fini(cache);
++}
++
++/*
++ * In suspend-to-idle nobody else turns off a device without a driver, and a
++ * single device in D0 can keep the whole system out of the low-power states.
++ */
++static bool
++pci_s2idle_power_nodriver(device_t child)
++{
++
++	if (!power_s2idle_active || pci_s2idle_nodriver <= 0)
++		return (false);
++	switch (pci_get_class(child)) {
++	case PCIC_MEMORY:
++	case PCIC_STORAGE:
++	case PCIC_DISPLAY:
++	case PCIC_BRIDGE:
++		return (false);
++	case PCIC_BASEPERIPH:
++		return (true);
++	case PCIC_SERIALBUS:
++		if (pci_get_subclass(child) == PCIS_SERIALBUS_USB &&
++		    pci_get_progif(child) == 0x40)
++			return (true);
++		/* FALLTHROUGH */
++	default:
++		return (pci_s2idle_nodriver >= 2);
++	}
+ }
+ 
+ static void
+@@ -4671,7 +4715,7 @@
+ 	 */
+ 	pcib = device_get_parent(dev);
+ 	dstate = state;
+-	if (device_is_attached(child) &&
++	if ((device_is_attached(child) || pci_s2idle_power_nodriver(child)) &&
+ 	    PCIB_POWER_FOR_SLEEP(pcib, child, &dstate) == 0)
+ 		pci_set_powerstate(child, dstate);
+ }
+--- a/sys/kern/kern_clocksource.c
++++ b/sys/kern/kern_clocksource.c
+@@ -698,6 +698,32 @@
+ 	ET_LOCK();
+ 	configtimer(0);
+ 	ET_UNLOCK();
++}
++
++/*
++ * While the clock is suspended, use this CPU's timer for a single interrupt
++ * that only ends its idle state: timercb() ignores it.
++ */
++bool
++suspendclock_can_wake(void)
++{
++
++	return ((timer->et_flags & (ET_FLAGS_PERCPU | ET_FLAGS_ONESHOT)) ==
++	    (ET_FLAGS_PERCPU | ET_FLAGS_ONESHOT));
++}
++
++void
++suspendclock_wake_start(sbintime_t sbt)
++{
++
++	et_start(timer, sbt, 0);
++}
++
++void
++suspendclock_wake_stop(void)
++{
++
++	et_stop(timer);
+ }
+ 
+ void
+--- a/sys/kern/kern_proc.c
++++ b/sys/kern/kern_proc.c
+@@ -3531,12 +3531,26 @@
+ void
+ stop_all_proc(void)
+ {
++
++	(void)stop_all_proc_timeout(0);
++}
++
++/*
++ * A process that is exiting can wait for one that is stopped already, in which
++ * case the loop below never ends.  If timo is not zero, give up after that many
++ * ticks and return EWOULDBLOCK.  The caller must call resume_all_proc() then.
++ */
++int
++stop_all_proc_timeout(int timo)
++{
+ 	struct proc *cp, *p;
+ 	int r, gen;
+ 	bool restart, seen_stopped, seen_exiting, stopped_some;
++	int start;
+ 
+ 	if (!stop_all_proc_block())
+-		return;
++		return (EINTR);
++	start = ticks;
+ 
+ 	cp = curproc;
+ allproc_loop:
+@@ -3600,9 +3614,12 @@
+ 		restart = true;
+ 	sx_xunlock(&allproc_lock);
+ 	if (restart || stopped_some || seen_exiting || seen_stopped) {
++		if (timo != 0 && ticks - start > timo)
++			return (EWOULDBLOCK);
+ 		kern_yield(PRI_USER);
+ 		goto allproc_loop;
+ 	}
++	return (0);
+ }
+ 
+ void
+--- a/sys/kern/subr_power.c
++++ b/sys/kern/subr_power.c
+@@ -38,6 +38,8 @@
+ static void		*power_pm_arg	= NULL;
+ static struct task	 power_pm_task;
+ 
++bool			 power_s2idle_active;
++
+ static void
+ power_pm_deferred_fn(void *arg, int pending)
+ {
+--- a/sys/sys/power.h
++++ b/sys/sys/power.h
+@@ -43,6 +43,23 @@
+ #define POWER_SLEEP_STATE_SUSPEND	0x01
+ #define POWER_SLEEP_STATE_HIBERNATE	0x02
+ 
++/*
++ * Generic sleep types.  Only the names needed by suspend-to-idle consumers
++ * (acpi_spmc(4)) are used here; values match FreeBSD main.
++ */
++enum power_stype {
++	POWER_STYPE_AWAKE,
++	POWER_STYPE_STANDBY,
++	POWER_STYPE_FW_SUSPEND,
++	POWER_STYPE_SUSPEND_TO_IDLE,
++	POWER_STYPE_FW_HIBERNATE,
++	POWER_STYPE_POWEROFF,
++	POWER_STYPE_UNKNOWN,
++};
++
++/* Set while the devices are suspended for, or resumed from, suspend-to-idle. */
++extern bool	 power_s2idle_active;
++
+ typedef int (*power_pm_fn_t)(u_long, void*, ...);
+ extern int	 power_pm_register(u_int, power_pm_fn_t, void *);
+ extern u_int	 power_pm_get_type(void);
+--- a/sys/sys/proc.h
++++ b/sys/sys/proc.h
+@@ -1288,6 +1288,7 @@
+ bool	stop_all_proc_block(void);
+ void	stop_all_proc_unblock(void);
+ void	stop_all_proc(void);
++int	stop_all_proc_timeout(int timo);
+ void	resume_all_proc(void);
+ 
+ static __inline int
+--- a/sys/sys/systm.h
++++ b/sys/sys/systm.h
+@@ -391,6 +391,9 @@
+ void	cpu_startprofclock(void);
+ void	cpu_stopprofclock(void);
+ void	suspendclock(void);
++bool	suspendclock_can_wake(void);
++void	suspendclock_wake_start(sbintime_t sbt);
++void	suspendclock_wake_stop(void);
+ void	resumeclock(void);
+ sbintime_t 	cpu_idleclock(void);
+ void	cpu_activeclock(void);
+--- a/sys/x86/include/intr_machdep.h
++++ b/sys/x86/include/intr_machdep.h
+@@ -148,6 +148,7 @@
+ int	intr_register_pic(struct pic *pic);
+ int	intr_register_source(struct intsrc *isrc);
+ int	intr_remove_handler(void *cookie);
++void	intr_enable_src(u_int irq);
+ void	intr_resume(bool suspend_cancelled);
+ void	intr_suspend(void);
+ void	intr_reprogram(void);
+--- a/sys/x86/include/x86_var.h
++++ b/sys/x86/include/x86_var.h
+@@ -35,6 +35,7 @@
+  */
+ 
+ extern	long	Maxmem;
++extern	volatile bool cpu_idle_deepest;
+ extern	u_int	basemem;
+ extern	u_int	cpu_exthigh;
+ extern	u_int	cpu_feature;
+--- a/sys/x86/x86/cpu_machdep.c
++++ b/sys/x86/x86/cpu_machdep.c
+@@ -767,6 +767,12 @@
+ 
+ void (*cpu_idle_fn)(sbintime_t) = cpu_idle_acpi;
+ 
++/*
++ * Set during suspend-to-idle.  The shortcut for busy CPUs below enters C1, and
++ * nothing would get the CPU out of it again.
++ */
++volatile bool cpu_idle_deepest;
++
+ void
+ cpu_idle(int busy)
+ {
+@@ -774,6 +780,9 @@
+ 	sbintime_t sbt = -1;
+ 
+ 	CTR1(KTR_SPARE2, "cpu_idle(%d)", busy);
++
++	if (cpu_idle_deepest)
++		busy = 0;
+ 
+ 	/* If we are busy - try to use fast methods. */
+ 	if (busy) {
+--- a/sys/x86/x86/intr_machdep.c
++++ b/sys/x86/x86/intr_machdep.c
+@@ -383,6 +383,16 @@
+ 			pic->pic_suspend(pic);
+ 	}
+ 	mtx_unlock(&intrpic_lock);
++}
++
++void
++intr_enable_src(u_int irq)
++{
++	struct intsrc *is;
++
++	if (irq >= num_io_irqs || (is = interrupt_sources[irq]) == NULL)
++		return;
++	is->is_pic->pic_enable_source(is);
+ }
+ 
+ static int

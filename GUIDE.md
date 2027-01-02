@@ -19,7 +19,7 @@ guide and `setup.sh` have **not** been run on a fresh installation.
 ## Ready-made files
 
 GitHub Actions builds the microphone, tablet mode, webcam, keyboard, clipboard,
-KRDC, NFS and system monitor files (the `prebuilt` release). `setup.sh` and
+KRDC, NFS, system monitor and S0ix kernel files (the `prebuilt` release). `setup.sh` and
 `slab-repair` use one only if it was built for exactly your package or kernel
 versions, and compile otherwise. The KDE programs therefore only match while
 your packages are the same as the last build's; it runs weekly (Sunday morning,
@@ -116,6 +116,11 @@ Skip it if your libudev-devd is newer than 0.7.0 and already detects monitors.
 **Face unlock (optional):** `./setup.sh install face-unlock`. It covers the
 lock screen only; your password keeps working. It asks before switching on.
 
+**Computers without S3 sleep (S0ix only):** `./setup.sh install s0ix` adds a
+second kernel that can sleep. Read [power/s0ix/README.md](power/s0ix/README.md)
+first; it has the trial start and the sleep test. Not needed on a ThinkPad X13
+Yoga Gen 2 with the sleep setting in its BIOS on "Linux" (S3).
+
 **Telegram audio:** manual, see `audio/telegram-pipewire/README.md`.
 
 **NFS share at boot:** see `dotfiles/system/etc/auto_nfs.sample`.
@@ -124,6 +129,8 @@ lock screen only; your password keeps working. It asks before switching on.
 
 Fixes installed in steps 2 and 5 are watched by `slab-repair`, which puts
 them back after an upgrade. The microphone driver rebuilds itself at boot.
+The S0ix kernel is made again right after `pkg upgrade` brings a new kernel or
+graphics driver; a notice appears when it is ready for the next restart.
 
     doas slab-repair status
 
@@ -137,5 +144,6 @@ To move to a newer 15.x release: `slab-upgrade check`, then
 |---|---|
 | A compiled fix failed | `/var/db/slab-repair/NAME.log` |
 | No sound after the microphone driver | at the loader prompt: `set snd_hda_dsp.disable=1` |
+| A new S0ix kernel does not start | restart; the one before it is used. All kernels are under "Kernel" in the start menu |
 | System does not boot right | pick your old boot environment in the loader menu |
 | Desktop settings are wrong | `./setup.sh undo dotfiles` |

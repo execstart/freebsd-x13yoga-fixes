@@ -8,6 +8,7 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 # the same "latest" packages the laptop uses
 mkdir -p /usr/local/etc/pkg/repos
 echo 'FreeBSD-ports: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/latest" }' >/usr/local/etc/pkg/repos/latest.conf
+echo 'FreeBSD-ports-kmods: { url: "pkg+https://pkg.FreeBSD.org/${ABI}/kmods_latest_${VERSION_MINOR}" }' >>/usr/local/etc/pkg/repos/latest.conf
 pkg update -f
 pkg upgrade -y
 pkg install -y $(grep -v '^#' "$R/ci/packages.txt")
@@ -21,7 +22,7 @@ cd "$R"
 sh ci/build.sh out
 
 # the fixes slab-repair builds, made with slab-repair itself
-items="krdc kguiaddons kio-nfs ksystemstats keyboard camera-fix tablet-mode"
+items="krdc kguiaddons kio-nfs ksystemstats keyboard camera-fix tablet-mode s0ix-kernel"
 st=$(mktemp -d)
 DESTDIR=$st sh repair/install.sh $items
 mkdir -p /usr/local/share /usr/local/etc

@@ -1,0 +1,18 @@
+--- a/sys/dev/ichiic/ig4_iic.c
++++ b/sys/dev/ichiic/ig4_iic.c
+@@ -914,8 +914,14 @@
+ {
+ 	uint32_t v;
+ 
++	/*
++	 * Leave the idle state set by ig4iic_suspend().  It persists unless the
++	 * controller has lost power, which does not happen in suspend-to-idle,
++	 * and all other registers are inaccessible in that state.
++	 */
+ 	v = reg_read(sc, IG4_REG_DEVIDLE_CTRL);
+-	if (IG4_HAS_ADDREGS(sc->version) && (v & IG4_RESTORE_REQUIRED)) {
++	if (IG4_HAS_ADDREGS(sc->version) &&
++	    (v & (IG4_RESTORE_REQUIRED | IG4_DEVICE_IDLE)) != 0) {
+ 		reg_write(sc, IG4_REG_DEVIDLE_CTRL, IG4_DEVICE_IDLE | IG4_RESTORE_REQUIRED);
+ 		reg_write(sc, IG4_REG_DEVIDLE_CTRL, 0);
+ 		pause("i2crst", 1);

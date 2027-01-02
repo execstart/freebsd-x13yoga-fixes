@@ -1,0 +1,41 @@
+#!/bin/sh
+# sleep-test dry|real [SECONDS]: one suspend-to-idle test on the S0IX kernel (run as root).
+# Turns the new sleep mode on for this one sleep, and back to what it was afterwards.
+#   dry   devices go to sleep and wake up at once
+#   real  the computer sleeps and wakes by itself after SECONDS (30)
+set -u
+secs=${2:-30}; case $secs in *[!0-9]*|"") echo "bad number of seconds" >&2; exit 2 ;; esac
+[ "$secs" -ge 5 ] && [ "$secs" -le 3600 ] || { echo "seconds: 5 to 3600" >&2; exit 2; }
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+case ${1:-} in dry) bounce=1 ;; real) bounce=0 ;; *) sed -n '2,5s/^# \{0,1\}//p' "$0"; exit 2 ;; esac
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+[ "$(sysctl -n kern.ident)" = S0IX ] || { echo "not on the S0IX kernel" >&2; exit 1; }
+sysctl -n debug.acpi.s2idle_timeout >/dev/null 2>&1 || {
+	echo "this kernel lacks the safeguards, see README.md" >&2; exit 1; }
+# Never sleep while a program is stuck exiting: that can hang the computer.
+stuck=$(ps -axo stat=,comm= | awk '$1 ~ /E/ && $1 !~ /Z/ { print $2 }')
+[ -z "$stuck" ] || { echo "still exiting: $stuck" >&2; exit 1; }
+old=$(sysctl -n hw.acpi.s2idle)
+trap 'sysctl debug.acpi.s2idle_timeout=0 debug.acpi.suspend_bounce=0 hw.acpi.s2idle=$old' EXIT
+echo "start $(date '+%F %T') mode $1"
+mark="s0ix-test-$$"; logger -t s0ix "$mark"
+sysctl debug.acpi.suspend_bounce=$bounce debug.acpi.s2idle_timeout=$secs hw.acpi.s2idle=1
+check=$(dirname "$0")/s0ix-check
+"$check" before >/dev/null
+snap=$(mktemp -d); awake=$(dirname "$0")/awake-check
+sync; sync
+"$awake" snap "$snap/before"
+acpiconf -s 3; echo "acpiconf exit $?"
+# acpiconf only asks for the sleep: wait until rc.resume has run.
+i=0
+until sed -n "/$mark/,\$p" /var/log/messages | grep -q 'acpi\[[0-9]*\]: resumed at'; do
+	i=$((i + 1)); [ $i -le 60 ] || { echo "no resume seen"; break; }
+	sleep 1
+done
+"$awake" snap "$snap/after"
+echo "== counters"; "$check" after
+echo "== busy"; "$awake" diff "$snap/before" "$snap/after"; rm -r "$snap"
+sleep 15
+echo "awake $(date '+%F %T')"
+echo "== kernel log"; sed -n "/$mark/,\$p" /var/log/messages
+sync

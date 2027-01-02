@@ -11,6 +11,8 @@ offered under that project's licence. See the SPDX headers upstream.
 | `dotfiles/system/boot/lua`, `boot/images` | FreeBSD loader script (BSD-2-Clause). The BSD Daemon is copyright Marshall Kirk McKusick; the licence here does not cover the drawing |
 | `camera/cuse-leak` | FreeBSD (BSD) |
 | `display/hdmi-hotplug/drm-minor.patch` | libudev-devd |
+| `power/s0ix/patches/0*`, `power/s0ix/acpi_spmc` | FreeBSD (BSD-2-Clause) |
+| `power/s0ix/patches/drm-*` | drm-kmod (MIT for the i915 files) |
 
 The original scripts and drivers here are under the BSD 2-Clause licence in
 `LICENSE`. That licence does not replace the upstream licences above.

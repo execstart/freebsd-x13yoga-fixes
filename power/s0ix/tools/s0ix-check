@@ -1,0 +1,150 @@
+#!/bin/sh
+# s0ix-check: can this computer use S0ix sleep on FreeBSD, and did it get there?
+#
+#   s0ix-check            report on firmware, kernel, counters and devices
+#   s0ix-check before     remember the counters; run just before sleeping
+#   s0ix-check after      show what happened since "before"
+#
+# Needs root (or doas/sudo) to read the tables and counters. Changes nothing.
+set -u
+export LC_ALL=C PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+STATE=$HOME/.s0ix-check
+
+if [ "$(id -u)" = 0 ]; then R=
+elif command -v doas >/dev/null; then R=doas
+elif command -v sudo >/dev/null; then R=sudo
+else echo "s0ix-check: run it as root" >&2; exit 1
+fi
+
+line() { printf '  %-26s %s\n' "$1" "$2"; }
+ctl() { sysctl -n "$1" 2>/dev/null; }
+
+# A 64-bit MSR in decimal, or nothing if the CPU does not have it. Usage: msr MSR [CPU]
+msr() {
+	set -- $($R cpucontrol -m "$1" "/dev/cpuctl${2:-0}" 2>/dev/null | sed 's/^MSR [^:]*://')
+	[ $# = 2 ] && echo $(($1 * 4294967296 + $2))
+}
+
+# A 32-bit register at a physical address, in decimal.
+mem32() {
+	$R dd if=/dev/mem bs=4 skip=$(($1 / 4)) count=1 2>/dev/null |
+	    od -An -t u4 | tr -d ' \n'
+}
+
+# Usable LPIT entries, one per line: "msr|mem ADDRESS FREQUENCY" (0 = TSC rate).
+lpit() {
+	$R acpidump -t 2>/dev/null | awk '
+	/^  [A-Z0-9]+: Length=/	{ on = /^  LPIT:/ }
+	!on			{ next }
+	/Type=/			{ flush(); native = /NATIVE_CSTATE/; off = 0; addr = "" }
+	/Flags=.*DISABLED/	{ off = 1 }
+	/ResidencyCounter=/	{ split($1, a, /[=:]/); addr = a[2]; kind = /Memory/ ? "mem" : "msr" }
+	/CounterFrequency=/	{ split($1, a, "="); freq = a[2] == "TSC" ? 0 : a[2] }
+	function flush() { if (native && !off && addr != "") print kind, addr, freq; addr = "" }
+	END			{ flush() }'
+}
+
+vendor=$(sysctl -n hw.model)
+case $vendor in *Intel*) vendor=intel ;; *AMD*) vendor=amd ;; *) vendor=other ;; esac
+kldstat -qm cpuctl 2>/dev/null || kldstat -qn cpuctl.ko 2>/dev/null || [ -c /dev/cpuctl0 ] || {
+	echo "s0ix-check: the cpuctl module is needed for the counters: kldload cpuctl" >&2; exit 1; }
+
+# The system-wide counter (SLP_S0) from the LPIT, if the firmware lists one.
+SLP=$(lpit | awk '$1 == "mem" { print $2, $3; exit }')
+
+# "name value ticks-per-second" for every counter.
+counters() {
+	tsc=$(ctl machdep.tsc_freq)
+	echo "tsc $(msr 0x10) $tsc"
+	if [ $vendor = intel ]; then
+		for c in $(jot "$(sysctl -n hw.ncpu)" 0); do
+			v=$(msr 0x3fe "$c"); [ -z "$v" ] || echo "core-cpu$c $v $tsc"
+		done
+		for c in PC2:0x60d PC3:0x3f8 PC6:0x3f9 PC7:0x3fa PC8:0x630 PC9:0x631 PC10:0x632; do
+			v=$(msr "${c#*:}"); [ -z "$v" ] || echo "${c%:*} $v $tsc"
+		done
+	fi
+	if [ -n "$SLP" ]; then
+		set -- $SLP
+		v=$(mem32 "$1"); [ -z "$v" ] || echo "S0ix $v $2"
+	fi
+}
+
+# Compare two counter files. Sets DEEP to the seconds spent in S0ix.
+compare() {
+	awk '
+	NR == FNR { old[$1] = $2; next }
+	$1 == "tsc" { total = ($2 - old["tsc"]) / $3; printf "  over %.1f seconds:\n", total; next }
+	{ d = $2 - old[$1]; if (d < 0 && $1 == "S0ix") d += 4294967296
+	  s = $3 ? d / $3 : 0; pct = total > 0 ? 100 * s / total : 0
+	  printf "    %-10s %6.1f s  %5.1f%%\n", $1, s, pct }' "$1" "$2"
+}
+deep() { awk 'NR == FNR { o[$1] = $2; next } $1 == "S0ix" { print ($2 != o[$1]) }' "$1" "$2"; }
+
+battery() { acpiconf -i 0 2>/dev/null | awk -F'\t+' '/^Remaining capacity/ { print $2 } /^Present rate/ { print $2 }' | paste -sd' ' -; }
+
+case ${1:-report} in
+before)
+	counters >"$STATE" && battery >"$STATE.bat"
+	echo "Saved. Put the computer to sleep now, then run: s0ix-check after"
+	exit ;;
+after)
+	[ -s "$STATE" ] || { echo "s0ix-check: run 's0ix-check before' first" >&2; exit 1; }
+	counters >"$STATE.now"
+	compare "$STATE" "$STATE.now"
+	line "battery before" "$(cat "$STATE.bat")"
+	line "battery now" "$(battery)"
+	case $(deep "$STATE" "$STATE.now") in
+	1) echo "  S0ix was reached." ;;
+	0) echo "  S0ix was NOT reached." ;;
+	*) echo "  This firmware lists no S0ix counter, so this cannot be proven." ;;
+	esac
+	exit ;;
+report) ;;
+*) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac
+
+echo "System"
+line "FreeBSD" "$(uname -r) $(uname -i)"
+line "processor" "$(ctl hw.model)"
+
+echo "Firmware"
+if $R acpidump -t 2>/dev/null | grep -q 'Flags=.*LOW_POWER_S0'; then f=yes; else f="no (the BIOS may have a setting for it)"; fi
+line "prefers S0ix" "$f"
+case " $(ctl hw.acpi.supported_sleep_state) " in
+*" S3 "*) s=yes; [ "$(ctl hw.acpi.s2idle)" != 1 ] || s="replaced by suspend-to-idle (hw.acpi.s2idle=1)" ;;
+*) s=no ;;
+esac
+line "S3" "$s"
+if devinfo -v 2>/dev/null | grep -q PNP0D80; then p=yes; else p="no (S0ix is unlikely to work)"; fi
+line "low power device" "$p"
+[ -n "$SLP" ] && c="yes, at ${SLP% *}" || c=no
+line "S0ix counter" "$c"
+
+echo "Kernel"
+v=$(ctl hw.acpi.s2idle)
+if [ -n "$v" ]; then [ "$v" = 0 ] && k="yes, switched off" || k="yes, switched on"
+elif sysctl -n kern.power.supported_stype >/dev/null 2>&1; then k=yes
+else k=no; fi
+line "suspend-to-idle" "$k"
+if devinfo 2>/dev/null | grep -q acpi_spmc; then d=yes; else d=no; fi
+line "acpi_spmc driver" "$d"
+line "idle states" "$(ctl dev.cpu.0.cx_method)"
+
+echo "Processor sleep while awake (10 second check)"
+a=$(mktemp) b=$(mktemp); trap 'rm -f "$a" "$b"' EXIT
+counters >"$a"; sleep 10; counters >"$b"; compare "$a" "$b"
+[ $vendor != amd ] || echo "    (AMD keeps its counters elsewhere; see amdsmu(4) in FreeBSD 16)"
+
+echo "PCI devices at full power now that can be powered down (normal for devices in use)"
+$R pciconf -lvc 2>/dev/null | awk '
+/^[a-z]/	{ show(); split($1, a, "@"); dev = a[1]; addr = a[2]; sub(/:$/, "", addr); name = ""; d0 = 0 }
+/^    device +=/	{ name = $0; sub(/^[^\047]*\047/, "", name); sub(/\047.*/, "", name) }
+/powerspec/	{ if (/supports.* D3 / && /current D0/) d0 = 1 }
+function show() {
+	if (!d0) return
+	if (dev ~ /^none/) { dev = "-"; nodrv++ }
+	printf "    %-14s %-14s %s\n", dev, addr, name
+	d0 = 0
+}
+END { show(); printf "  %d of them have no driver (-), so check first that suspend powers them down.\n", nodrv }'

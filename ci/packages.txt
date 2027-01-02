@@ -3,6 +3,7 @@ AppStream
 Imath
 cairo
 cmake-core
+drm-66-kmod
 evdev-proto
 fontconfig
 freerdp3

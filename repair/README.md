@@ -2,7 +2,7 @@
 
 A boot service that puts fixes back when a FreeBSD or KDE upgrade replaces
 or breaks them. Quick fixes run before the login screen; compiled ones are
-rebuilt in the background.
+rebuilt in the background. `s0ix-kernel` is also rebuilt right after `pkg upgrade`.
 
     ./repair/install.sh tablet-mode wifi-suspend   # only the fixes you name
     doas slab-repair status

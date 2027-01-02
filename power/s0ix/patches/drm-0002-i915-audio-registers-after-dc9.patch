@@ -1,0 +1,84 @@
+--- a/drivers/gpu/drm/i915/i915_driver.c
++++ b/drivers/gpu/drm/i915/i915_driver.c
+@@ -46,6 +46,7 @@
+ #include <drm/drm_probe_helper.h>
+ 
+ #include "display/intel_acpi.h"
++#include "display/intel_audio.h"
+ #include "display/intel_bw.h"
+ #include "display/intel_cdclk.h"
+ #include "display/intel_display_driver.h"
+@@ -1259,6 +1260,11 @@
+ 	intel_fbdev_set_suspend(dev, FBINFO_STATE_RUNNING, false);
+ 
+ 	intel_power_domains_enable(dev_priv);
++
++#ifdef __FreeBSD__
++	/* The sound controller resumes after us and needs its codec. */
++	intel_audio_resume(dev_priv);
++#endif
+ 
+ 	intel_gvt_resume(dev_priv);
+ 
+--- a/drivers/gpu/drm/i915/display/intel_audio.c
++++ b/drivers/gpu/drm/i915/display/intel_audio.c
+@@ -1410,7 +1410,35 @@
+ #endif
+ 	i915->display.audio.component_registered = false;
+ }
++
++#ifdef __FreeBSD__
++/*
++ * Connect the display audio codec to the HDA controller.
++ *
++ * On Linux, snd_hda has this done through the audio component whenever it
++ * powers up the codec, see i915_audio_component_get_power().  snd_hda(4) does
++ * not know about i915 and expects a codec that answers.  The registers keep
++ * the values of the firmware until the display enters DC9, which happens in
++ * suspend-to-idle.  The firmware does not run on the way back from there.
++ */
++void intel_audio_resume(struct drm_i915_private *i915)
++{
++	intel_wakeref_t wakeref;
+ 
++	if (!HAS_DISPLAY(i915) || DISPLAY_VER(i915) < 9 ||
++	    !i915->display.audio.component_registered)
++		return;
++
++	with_intel_display_power(i915, POWER_DOMAIN_AUDIO_PLAYBACK, wakeref) {
++		intel_de_write(i915, AUD_FREQ_CNTRL,
++			       i915->display.audio.freq_cntrl);
++		if (DISPLAY_VER(i915) >= 10)
++			intel_de_rmw(i915, AUD_PIN_BUF_CTL,
++				     0, AUD_PIN_BUF_ENABLE);
++	}
++}
++#endif
++
+ /**
+  * intel_audio_init() - Initialize the audio driver either using
+  * component framework or using lpe audio bridge
+@@ -1423,6 +1451,11 @@
+ 	// No lpe on BSD yet
+ 	if (intel_lpe_audio_init(i915) < 0)
+ 		i915_audio_component_init(i915);
++#elif defined(__FreeBSD__)
++	if (HAS_DISPLAY(i915)) {
++		i915_audio_component_init(i915);
++		intel_audio_resume(i915);
++	}
+ #endif
+ }
+ 
+--- a/drivers/gpu/drm/i915/display/intel_audio.h
++++ b/drivers/gpu/drm/i915/display/intel_audio.h
+@@ -29,6 +29,9 @@
+ void intel_audio_cdclk_change_post(struct drm_i915_private *dev_priv);
+ void intel_audio_init(struct drm_i915_private *dev_priv);
+ void intel_audio_deinit(struct drm_i915_private *dev_priv);
++#ifdef __FreeBSD__
++void intel_audio_resume(struct drm_i915_private *dev_priv);
++#endif
+ void intel_audio_sdp_split_update(struct intel_encoder *encoder,
+ 				  const struct intel_crtc_state *crtc_state);
+ 

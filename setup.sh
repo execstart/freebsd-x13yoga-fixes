@@ -12,7 +12,7 @@ W=${SETUP_SRC:-$HOME/Projects}   # where other repositories are cloned and built
 DRY=
 ITEMS="packages system boot dotfiles theme gestures gesture-reload microphone headphone-jack
 tablet-mode auto-rotation keyboard webcam wifi-suspend screen-off hdmi face-unlock
-krdc clipboard nfs system-monitor root-helper-lang linux-gpu"
+krdc clipboard nfs system-monitor root-helper-lang linux-gpu s0ix"
 
 run() { echo "+ $*"; [ -n "$DRY" ] || "$@"; }
 say() { printf '\n== %s\n' "$*"; }
@@ -318,6 +318,19 @@ undo_linux_gpu() {
 	run doas sysrc -x linsysfs_drm_enable
 	run doas rm -f /usr/local/etc/rc.d/linsysfs_drm
 }
+
+# ---- sleep without S3: a second kernel (see power/s0ix/README.md)
+S0IX=$R/power/s0ix/setup.sh
+check_s0ix() { [ -f /boot/kernel.s0ix/kernel ] && [ -f /boot/loader.conf.d/s0ix.conf ]; }
+install_s0ix() {
+	run doas sh "$S0IX" check || [ -n "$DRY" ] || die "this computer cannot use it"
+	run sh "$R/repair/install.sh" s0ix-kernel
+	echo "Without a ready-made build, this builds a kernel: 6 minutes on the original laptop."
+	run doas slab-repair build --retry s0ix-kernel
+	[ -n "$DRY" ] || check_s0ix || die "the build failed; see /var/db/slab-repair/s0ix-kernel.log"
+	echo "Now read power/s0ix/README.md from step 3:  doas $S0IX try   and restart"
+}
+undo_s0ix() { repair_del s0ix-kernel; run doas sh "$S0IX" undo; }
 
 usage() { sed -n '2,8p' "$0"; exit 2; }
 [ "${1:-}" != -n ] || { DRY=1; shift; }

@@ -1,0 +1,8 @@
+path: [ "/boot/kernel", "/boot/modules" ]
+trigger: {
+	type: lua
+	sandbox: false
+	script: <<EOS
+pkg.exec({"/usr/local/libexec/s0ix-boot", "upgraded"})
+EOS
+}

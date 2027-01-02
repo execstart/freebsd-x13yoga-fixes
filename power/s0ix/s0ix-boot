@@ -1,0 +1,54 @@
+#!/bin/sh
+# s0ix-boot: picks the kernel for the next restart.  Installed by setup.sh.
+#   s0ix-boot started    the s0ix service calls this at every start
+#   s0ix-boot upgraded   called after packages changed the kernel or its drivers
+#   s0ix-boot use NAME   start NAME from now on ("" is the normal kernel)
+# A new S0ix kernel is started once as a trial.  Only if that start works does it
+# become the one that is always used; otherwise the kernel before it stays.
+set -u
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
+K=/boot/kernel.s0ix
+CONF=/boot/loader.conf.d/s0ix.conf
+NEW=$K/s0ix.trial		# exists until the kernel in $K has started once
+NOW=/var/run/s0ix.installed	# that kernel was put there since the last start
+REPORT=/var/db/slab-repair/report
+
+use() {
+	{ echo '# S0ix sleep.  Written by s0ix-boot.  The normal kernel ignores the next line.'
+	  echo 'hw.acpi.s2idle="1"'
+	  # Remembers the wish to use this kernel while the normal one has to stand in.
+	  grep -qsE '^(#keep|kernel=)' "$CONF" && echo '#keep'
+	  [ -z "$1" ] || echo "kernel=\"$1\""; } >"$CONF.tmp"
+	mv "$CONF.tmp" "$CONF"; sync
+}
+tell() {
+	echo "$1"; logger -t s0ix "$1"
+	[ ! -d "${REPORT%/*}" ] || { echo "$1" >"$REPORT"; chmod 644 "$REPORT"; }
+}
+
+case ${1:-} in
+use) use "${2:-}" ;;
+started)
+	[ -f "$NEW" ] && [ ! -f "$NOW" ] || exit 0
+	if [ "$(sysctl -n kern.bootfile)" = "$K/kernel" ]; then
+		rm -f "$NEW"
+		if grep -qs '^#keep' "$CONF"; then use kernel.s0ix; tell "The new S0ix kernel works and is used from now on."; fi
+	elif [ -s "$NEW" ] && grep -qs '^#keep' "$CONF"; then
+		: >"$NEW"	# say it once
+		tell "The new S0ix kernel was not started or did not start. The one before it stays in use."
+	fi ;;
+upgraded)
+	[ -f "$K/kernel" ] && [ -f "$CONF" ] || exit 0
+	want=$(freebsd-version -k); have=$(cat "$K/s0ix.version" 2>/dev/null)
+	# A kernel of another FreeBSD release must not start by itself.
+	if [ "${have%%-*}" != "${want%%-*}" ] && grep -q '^kernel=' "$CONF"; then
+		use ""; nextboot -D >/dev/null 2>&1
+		echo "S0ix kernel: made for FreeBSD ${have%%-*}, so the next restart uses the normal kernel."
+	fi
+	[ "$have" = "$want" ] && { [ ! -f /boot/modules/drm.ko ] || cmp -s "$K/drm.ko" /boot/modules/drm.ko; } && exit 0
+	[ -x /usr/local/sbin/slab-repair ] || { echo "S0ix kernel: made from older versions. Build it again."; exit 0; }
+	echo "S0ix kernel: being made again in the background. A notice appears when it is ready for the next restart."
+	# pkg still holds its database here, so wait for it to finish.
+	daemon -f /bin/sh -c 'while pgrep -qx "pkg|pkg-static"; do sleep 5; done; exec /usr/local/sbin/slab-repair build s0ix-kernel' ;;
+*) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 2 ;;
+esac

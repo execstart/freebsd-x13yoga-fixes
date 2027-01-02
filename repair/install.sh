@@ -4,7 +4,7 @@
 #   ./repair/install.sh --remove FIX...   stop repairing these
 # Fixes: krdc kguiaddons ksystemstats kio-nfs root-helper-lang keyboard
 #        face-unlock camera-fix tablet-mode wifi-suspend hdmi-hotplug
-#        screen-off-sleep webcam-sleep headphone-jack auto-rotation
+#        screen-off-sleep webcam-sleep headphone-jack auto-rotation s0ix-kernel
 # face-unlock needs security/face-unlock/fetch.sh run first.
 # hdmi-hotplug needs LIBUDEV=/path/to/patched/libudev.so.0.0.0 the first time.
 # headphone-jack: SPEAKER_SINK=name uses your own speaker filter sink.
@@ -58,6 +58,7 @@ for f in $want; do
 	tablet-mode)
 		mkdir -p "$T/src/yogatablet"
 		cp "$R/input/tablet-mode/yogatablet.c" "$R/input/tablet-mode/Makefile" "$T/src/yogatablet/" ;;
+	s0ix-kernel) tree "$R/power/s0ix" "$T/src/s0ix" ;;
 	auto-rotation) for n in ish.py hidparse.py sensor-proxy.py net.hadess.SensorProxy.conf yoga_sensors.rc; do cp "$R/input/auto-rotation/$n" "$T/sensors/"; done ;;
 	wifi-suspend) cp "$R/network/wifi-suspend/iwlwifi_fix" "$T/wifi/" ;;
 	hdmi-hotplug)

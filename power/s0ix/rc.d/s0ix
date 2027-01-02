@@ -1,0 +1,33 @@
+#!/bin/sh
+#
+# PROVIDE: s0ix
+# REQUIRE: FILESYSTEMS
+# KEYWORD: nojail
+#
+# Loads the driver that tells the firmware about S0ix sleep, and uses normal
+# sleep (S3) instead if the firmware offers it.  Installed by setup.sh.
+
+. /etc/rc.subr
+
+name=s0ix
+desc="S0ix sleep"
+rcvar=s0ix_enable
+start_cmd=s0ix_start
+stop_cmd=:
+
+s0ix_start()
+{
+	/usr/local/libexec/s0ix-boot started
+	[ "$(sysctl -n kern.ident)" = S0IX ] || return 0
+	kldload -n acpi_spmc || warn "acpi_spmc did not load"
+	# With s2idle off, the list shows what the firmware itself offers.
+	sysctl hw.acpi.s2idle=0 >/dev/null
+	case " $(sysctl -n hw.acpi.supported_sleep_state) " in
+	*" S3 "*) echo "Sleep mode: normal (S3)." ;;
+	*) sysctl hw.acpi.s2idle=1 >/dev/null; echo "Sleep mode: S0ix." ;;
+	esac
+}
+
+load_rc_config $name
+: ${s0ix_enable:=NO}
+run_rc_command "$1"

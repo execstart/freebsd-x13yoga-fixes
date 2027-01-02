@@ -1,0 +1,25 @@
+#!/bin/sh
+# awake-check snap FILE | diff BEFORE AFTER: what kept each CPU busy between two
+# moments (run as root, read-only): interrupts, kernel threads and awake time.
+set -u
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+snap() {
+	tsc() { set -- $(cpucontrol -m "$1" "/dev/cpuctl$2" | sed 's/.*: //'); echo $(($1 * 4294967296 + $2)); }
+	vmstat -ia | awk '/^(irq|cpu)/ { n = $(NF-1); $NF = ""; $(NF-1) = ""; gsub(/ +/, "_"); print "irq " $0 " " n }'
+	sysctl dev.cpu | awk -F'[.: ]+' '/cx_usage_counters/ { for (i = 5; i <= NF; i++) if ($i != "") print "idle cpu" $3 "-state" i-4 " " $i }'
+	for c in $(jot "$(sysctl -n hw.ncpu)" 0); do
+		echo "ms cpu$c-total $(($(tsc 0x10 "$c") / ($(sysctl -n machdep.tsc_freq) / 1000)))"
+		echo "ms cpu$c-awake $(($(tsc 0xe7 "$c") / ($(sysctl -n machdep.tsc_freq) / 1000)))"
+	done
+	rc6=$(sysctl -n sys.class.drm.card0.gt.gt0.rc6_residency_ms 2>/dev/null) && echo "ms gpu-rc6 $rc6"
+	ps -axH -o lwp= -o time= -o tdname= -o comm= | awk '{ split($2, t, /[:.]/); k = $3; for (i = 4; i <= NF; i++) k = k "_" $i
+		print "thread " $1 ":" k " " (t[1] * 60 + t[2]) * 1000 + t[3] * 10 }'
+}
+case ${1:-} in
+snap) snap > "$2" ;;
+diff) awk 'NR == FNR { a[$1 " " $2] = $3; next }
+	{ d = $3 - a[$1 " " $2]; if (d < 0) d = "reset"
+	  min = $1 == "irq" ? 20 : $1 == "thread" ? 100 : 1
+	  if (d == "reset" || d >= min) printf "  %-7s %-34s %s%s\n", $1, $2, d, ($1 == "thread" || $1 == "ms") ? " ms" : "" }' "$2" "$3" | sort -k1,1 -k2,2V ;;
+*) sed -n '2,3s/^# //p' "$0"; exit 2 ;;
+esac

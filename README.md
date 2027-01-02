@@ -24,6 +24,7 @@ Patches are tied to the versions named; check them before using on others.
 | `kde-apps/system-monitor` | Wrong disk and memory figures |
 | `linux-apps/gpu-acceleration` | Linux apps draw on the CPU |
 | `network/wifi-suspend` | Slow suspend, dead Wi-Fi |
+| `power/s0ix` | No sleep at all on computers without S3 (S0ix only) |
 | `security/face-unlock` | Face unlock on the lock screen |
 | `repair` | Reapplies fixes after upgrades |
 

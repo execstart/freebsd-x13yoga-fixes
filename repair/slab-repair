@@ -3,7 +3,7 @@
 
   slab-repair            repair everything that needs it (quick fixes, then builds)
   slab-repair quick      text fixes only (seconds; run at boot before the login screen)
-  slab-repair build      compiled fixes only
+  slab-repair build [ITEM...]   compiled fixes only
   slab-repair status     show what is in place, change nothing
   slab-repair test-build [ITEM...]   build without installing anything
   slab-repair seed [ITEM...]   record the fixes installed right now as good
@@ -170,7 +170,27 @@ def auto_rotation():
     return result
 
 
-QUICK = {"auto-rotation": auto_rotation, "headphone-jack": jack_switch, "wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
+def s0ix_helpers():
+    """Boot helper, service and package trigger of the S0ix kernel, while it is installed."""
+    result = "ok"
+    for name, target, mode in (("s0ix-boot", "/usr/local/libexec/s0ix-boot", 0o555),
+                               ("rc.d/s0ix", "/usr/local/etc/rc.d/s0ix", 0o555),
+                               ("pkg-trigger.ucl", "/usr/local/share/pkg/triggers/s0ix-kernel.ucl", 0o644)):
+        if not S0IX_CONF.exists() or not (SHARE / "src/s0ix" / name).exists():
+            continue
+        want, t = (SHARE / "src/s0ix" / name).read_bytes(), Path(target)
+        if t.exists() and t.read_bytes() == want:
+            continue
+        result = "repaired"
+        if not DRY:
+            t.parent.mkdir(parents=True, exist_ok=True)
+            t.unlink(missing_ok=True)
+            t.write_bytes(want)
+            t.chmod(mode)
+    return result
+
+
+QUICK = {"s0ix-helpers": s0ix_helpers, "auto-rotation": auto_rotation, "headphone-jack": jack_switch, "wifi-suspend": wifi_suspend, "hdmi-hotplug": hdmi_hotplug, "screen-off-sleep": screen_off_sleep,
          "webcam-sleep": webcam_sleep, "root-helper-lang": root_helper_lang}
 QUICK = {k: v for k, v in QUICK.items() if k in CONF["fixes"]}
 
@@ -215,11 +235,82 @@ ITEMS = {
                        out={"cuse_slab.ko": "/boot/modules/cuse_slab.ko"}),
     "tablet-mode": dict(kind="addon", deps=[], kernel=True, local="yogatablet",
                         out={"yogatablet.ko": "/boot/modules/yogatablet.ko"}),
+    # a second kernel that can sleep without S3; last, because it takes longest
+    "s0ix-kernel": dict(kind="addon", deps=[], kernel=True, local="s0ix",
+                        out={n: f"/boot/kernel.s0ix/{n}" for n in ("kernel", "ig4.ko", "acpi_spmc.ko")},
+                        extra=("i915kms.ko", "version", "drm", "problem")),
 }
 ITEMS = {k: v for k, v in ITEMS.items() if k in CONF["fixes"]}
 
 
+S0IX_CONF = Path("/boot/loader.conf.d/s0ix.conf")  # exists while that kernel is installed
+
+
+class Offline(RuntimeError):
+    """Nothing wrong with the build: try again at the next start."""
+
+
+def src_version():
+    f = Path("/usr/src/sys/conf/newvers.sh")
+    v = dict(re.findall(r'^(REVISION|BRANCH)="(.*)"', f.read_text(), re.M)) if f.exists() else {}
+    return f"{v.get('REVISION')}-{v.get('BRANCH')}" if v else ""
+
+
+def s0ix_version():
+    """The FreeBSD version to build: that of the normal kernel, or of newer sources."""
+    kernel, src = sh("freebsd-version", "-k").stdout.strip(), src_version()
+    same = src.split("-")[0] == kernel.split("-")[0]
+    return max(kernel, src, key=lambda v: [int(n) for n in re.findall(r"\d+", v)]) if same else kernel
+
+
+def drm_driver():
+    """Name and version of the installed graphics driver package."""
+    found = sh("pkg", "query", "-x", "%n %v", "^drm-.+-kmod$").stdout.split()
+    return (found[0], found[1]) if found else ("", "")
+
+
+def driver_source(work, always, log):
+    """Download the source that the installed graphics driver was made from.
+
+    Returns "-" if there is nothing to build: no such driver, or no Intel graphics."""
+    name = drm_driver()[0]
+    cards = [c for c in sh("pciconf", "-l").stdout.splitlines() if c.startswith("vgapci")]
+    pc = Path(f"/usr/local/share/sbom/pc/{name}.pc")
+    if not pc.exists() or not (always or any("vendor=0x8086" in c for c in cards)):
+        return "-"
+    m = re.search(r"^Source: (https://codeload\.github\.com/freebsd/drm-kmod/\S+)\?dummy=/([\w.-]+)$",
+                  pc.read_text(), re.M)
+    if not m:
+        return "-"
+    cache = DB / "cache"
+    cache.mkdir(exist_ok=True)
+    tar = cache / m[2]
+    if not tar.exists():
+        part, sums = cache / "part", cache / "distinfo"
+        if not download(m[1], part):
+            raise Offline("could not download the graphics driver source")
+        known = ""
+        if download(f"https://cgit.freebsd.org/ports/plain/graphics/{name}/distinfo", sums):
+            known = dict(re.findall(r"^SHA256 \((\S+)\) = (\w+)$", sums.read_text(), re.M)).get(m[2], "")
+        if known and known != sha(part):
+            part.unlink()
+            raise Offline("the graphics driver source has the wrong checksum")
+        with open(log, "a") as f:
+            f.write(f"driver source {m[2]}: checksum {'matches the ports tree' if known else 'not listed in the ports tree'}\n")
+        for old in cache.iterdir():
+            if old != part:
+                old.unlink()
+        part.rename(tar)
+    shutil.copy(tar, work / "drm.tar.gz")
+    return str(work / "drm.tar.gz")
+
+
 def sig(item):
+    if item.get("local") == "s0ix":  # also built again when one of our changes to it changes
+        h, top = hashlib.sha256(), SHARE / "src/s0ix"
+        for f in sorted([top / "build.sh", *top.glob("patches/*"), *top.glob("acpi_spmc/*")]):
+            h.update(f.name.encode() + b"\0" + (f.read_bytes() if f.exists() else b""))
+        return f"{s0ix_version()} {'-'.join(drm_driver())} {h.hexdigest()[:16]}"
     parts = [f"{p}={version(p)}" for p in item["deps"]]
     if item.get("kernel"):
         parts.append(sh("uname", "-K").stdout.strip() + " " + sh("freebsd-version", "-k").stdout.strip())
@@ -255,7 +346,9 @@ def retire_camera_fix():
     return True
 
 
-def needs(name):
+def needs(name, asked=False):
+    if name == "s0ix-kernel" and not (asked or S0IX_CONF.exists()):
+        return None  # only kept up to date where it is installed
     if name == "camera-fix" and retire_camera_fix():
         return None
     item, old = ITEMS[name], state().get(name, {})
@@ -299,11 +392,13 @@ def as_nobody(work, command, log):
 # GitHub Actions publishes them under names holding a fingerprint of the package
 # (or kernel) versions and of our patches, so only an exact match is ever found.
 PREBUILT_URL = "https://github.com/execstart/freebsd-x13yoga-fixes/releases/download/prebuilt"
-PREBUILT = ("krdc", "kguiaddons", "kio-nfs", "ksystemstats", "keyboard", "camera-fix", "tablet-mode")
+PREBUILT = ("krdc", "kguiaddons", "kio-nfs", "ksystemstats", "keyboard", "camera-fix", "tablet-mode", "s0ix-kernel")
 
 
 def key(name):
     item = ITEMS[name]
+    if name == "s0ix-kernel":
+        return hashlib.sha256(f"{sig(item)} {os.uname().machine}".encode()).hexdigest()[:16]
     deps = list(item["deps"])
     if not item.get("kernel") and name != "keyboard":
         deps += ["qt6-base", "kf6-kcoreaddons"]  # what every KDE build links against
@@ -350,7 +445,8 @@ def prebuilt(name, work, log):
         if sha(tar) != sums.read_text().split()[0]:
             raise RuntimeError("checksum mismatch")
         with tarfile.open(tar) as t:
-            for k in targets_of(ITEMS[name]):  # read only the names we expect
+            extra = [k for k in ITEMS[name].get("extra", ()) if k in t.getnames()]
+            for k in [*targets_of(ITEMS[name]), *extra]:  # read only the names we expect
                 member = t.getmember(Path(k).name)
                 if not member.isfile():
                     raise RuntimeError("unexpected entry")
@@ -358,7 +454,7 @@ def prebuilt(name, work, log):
                 (out / k).write_bytes(t.extractfile(member).read())
                 (out / k).chmod(0o755)
         for k in targets_of(ITEMS[name]):
-            if not k.endswith(".ko") and "not found" in sh("ldd", str(out / k)).stdout:
+            if not ITEMS[name].get("kernel") and "not found" in sh("ldd", str(out / k)).stdout:
                 raise RuntimeError("needs a library that is not installed")
     except Exception as e:
         with open(log, "a") as f:
@@ -374,22 +470,34 @@ def export(name, out, dest):
     archive = Path(dest) / f"{name}-{key(name)}.tar.gz"
     with tarfile.open(archive, "w:gz") as t:
         for k in sorted({Path(k).name: k for k in targets_of(ITEMS[name])}.values()):
-            if not k.endswith(".ko"):
+            if not ITEMS[name].get("kernel"):
                 sh("strip", str(out / k))
             t.add(out / k, arcname=Path(k).name)
+        for k in ITEMS[name].get("extra", ()):
+            if (out / k).exists():
+                t.add(out / k, arcname=k)
     Path(f"{archive}.sha256").write_text(f"{sha(archive)}  {archive.name}\n")
 
 
 def build(name, install=True, dest=None):
     item = ITEMS[name]
     log = DB / f"{name}.log"
-    log.write_text(f"{name}: {sig(item)}\n")
+    made = sig(item)
+    log.write_text(f"{name}: {made}\n")
+    for old in glob.glob("/var/tmp/slab-repair-*"):  # left behind by a restart during a build
+        shutil.rmtree(old, ignore_errors=True)
     work = Path(tempfile.mkdtemp(prefix=f"slab-repair-{name}-", dir="/var/tmp"))
     nobody = pwd.getpwnam("nobody")
     try:
         out = prebuilt(name, work, log) if install else None
         if out is None:
-            if item.get("local") == "cuse":
+            if item.get("local") == "s0ix":
+                if src_version() != s0ix_version():
+                    raise RuntimeError(f"/usr/src is {src_version() or 'missing'}, not {s0ix_version()}")
+                src = work / "src"
+                shutil.copytree(SHARE / "src" / "s0ix", src)
+                driver = driver_source(work, not install, log)
+            elif item.get("local") == "cuse":
                 src = work / "src"
                 shutil.copytree(SHARE / "src" / "cuse", src)
                 shutil.copy("/usr/src/sys/fs/cuse/cuse.c", src)
@@ -406,7 +514,7 @@ def build(name, install=True, dest=None):
                 os.lchown(p, nobody.pw_uid, nobody.pw_gid)
             for patch in item.get("patches", []):
                 as_nobody(src, f"patch -f -s -p{item['level']} -i {SHARE / 'patches' / patch}", log)
-            jobs = max(1, (os.cpu_count() or 2) - 2)
+            jobs = os.cpu_count() if os.environ.get("CI") else max(1, (os.cpu_count() or 2) - 2)
             if item.get("local") == "wvkbd-kde":
                 out = src / "src"
                 as_nobody(out, "gmake LAYOUT=deskintl PKGS='wayland-client xkbcommon pangocairo epoll-shim' wvkbd-deskintl", log)
@@ -425,6 +533,14 @@ def build(name, install=True, dest=None):
                             raise
                         time.sleep(30)
                 as_nobody(src, f"{cargo} build --release --locked -j{jobs} -p gazed -p gaze-cli -p pam-gaze", log)
+            elif item.get("local") == "s0ix":
+                out = work / "out"
+                as_nobody(work, f"env JOBS={jobs} sh {src}/build.sh /usr/src/sys {driver} {out}", log)
+                if (out / "i915kms.ko").exists():  # which driver it belongs to, without build numbers
+                    pkg, v = drm_driver()
+                    (out / "drm").write_text(f"{pkg}-{re.sub(r'[.][0-9]{6,}.*', '', v)}\n")
+                if not install and (out / "problem").exists():
+                    raise RuntimeError((out / "problem").read_text().strip())
             elif item.get("local") in ("yogatablet", "cuse"):
                 out = src
                 as_nobody(src, "env MAKEOBJDIR=. make", log)
@@ -444,6 +560,16 @@ def build(name, install=True, dest=None):
                 export(name, out, dest)
             return
         os.chmod(work, 0o755)
+        if name == "s0ix-kernel":
+            r = sh("sh", str(SHARE / "src/s0ix/setup.sh"), "install", str(out))
+            with open(log, "a") as f:
+                f.write(r.stdout + r.stderr)
+            if r.returncode:
+                raise RuntimeError((r.stderr.strip().splitlines() or [f"not installed, see {log}"])[-1])
+            # the versions at the start: packages may have changed while it was building
+            save(name, {"sig": made, "sha": {f: sha(f) for f in outputs.values()}})
+            problem = f" ({(out / 'problem').read_text().strip()})" if (out / "problem").exists() else ""
+            return f"S0ix kernel for {(out / 'version').read_text().strip()}: {r.stdout.strip().splitlines()[-1]}{problem}"
         for built, target in outputs.items():
             built, target = out / built, Path(target)
             if item["kind"] == "pkg" and target.exists():
@@ -498,6 +624,8 @@ def main():
     fixed, failed = [], []
     if action == "seed":
         for name in [n for n in (names or ITEMS) if n in ITEMS]:
+            if name == "s0ix-kernel":
+                continue  # recorded only by building it
             if all(version(p) for p in ITEMS[name]["deps"]) and all(Path(f).exists() for f in targets_of(ITEMS[name]).values()):
                 record(name)
                 print("recorded", name)
@@ -516,7 +644,9 @@ def main():
                 failed.append(f"FAILED {name}: {result}")
     if action in ("all", "build", "status"):
         for name in ITEMS:
-            need = needs(name)
+            if names and name not in names:
+                continue
+            need = needs(name, name in names)
             if action == "status":
                 print(f"{name:18}{'not installed' if need is None else 'NEEDS REPAIR' if need else 'ok'}")
                 continue
@@ -525,8 +655,9 @@ def main():
             if state().get(name, {}).get("failed") == sig(ITEMS[name]) and not retry:
                 continue  # already tried for this version; do not rebuild at every boot
             try:
-                build(name)
-                fixed.append(f"Rebuilt: {name}")
+                fixed.append(build(name) or f"Rebuilt: {name}")
+            except Offline as e:
+                failed.append(f"Not now: {name}: {e}. Tried again at the next start.")
             except Exception as e:
                 save(name, {**state().get(name, {}), "failed": sig(ITEMS[name])})
                 failed.append(f"FAILED {name}: {e}")
